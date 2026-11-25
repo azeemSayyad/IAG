@@ -16,10 +16,21 @@ export type PoolLead = {
   details?: DetailField[];
 };
 
-export const isPoolLead = (l: { source?: string } | null | undefined) => !!l && l.source === "CSV_DIRECT";
+// Leads with no text conversation: uploaded straight to the pool, or a cold-call list.
+export const isPoolLead = (l: { source?: string } | null | undefined) =>
+  !!l && (l.source === "CSV_DIRECT" || l.source === "COLD");
+export const isColdLead = (l: { source?: string } | null | undefined) => !!l && l.source === "COLD";
 
 /** Small pill that says how the lead got here. */
 export function SourceBadge({ source, className = "" }: { source?: string; className?: string }) {
+  if (source === "COLD") {
+    return (
+      <span className={`inline-flex items-center gap-1 rounded-full bg-pending/15 px-2 py-0.5 text-[11px] font-bold text-pending ${className}`}
+        title="Cold call: from an uploaded list — they never texted us and don't know us yet. Introduce yourself.">
+        <span aria-hidden>🧊</span>Cold call · never texted
+      </span>
+    );
+  }
   const csv = source === "CSV_DIRECT";
   return (
     <span

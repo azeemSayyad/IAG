@@ -1,0 +1,1009 @@
+"""Cold calling (app/cold_dialer) — the manager's "Dialer Logic" PDF, rule by rule.
+
+Part 1: the pure rules (schedule.py), no database.
+Part 2: the engine + call handling against the local Postgres (rolled back),
+with Telnyx replaced by a recorder and the clock fixed at 10 am Eastern.
+"""
+import uuid
+from datetime import date, datetime, timedelta, timezone
+from types import SimpleNamespace
+
+import pytest
+
+from app.cold_dialer import schedule
+
+ET_10AM = datetime(2026, 11, 23, 15, 0, tzinfo=timezone.utc)   # Monday 10:00 am Eastern
+
+
+# ---- Part 1: pure rules --------------------------------------------------------------------
+
+def test_rule1_lines_per_agent_capped_at_5():
+    assert schedule.lines_target(0, 2.0, 0) == 0               # nobody taking calls -> no dialing
+    assert schedule.lines_target(1, 2.0, 0) == 2
+    assert schedule.lines_target(2, 2.0, 0) == 4
+    assert schedule.lines_target(3, 2.0, 0) == 5               # never more than 5
+    assert schedule.lines_target(10, 5.0, 0) == 5
+
+
+def test_rules_8_10_11_queue_controls_lines():
+    assert schedule.lines_target(4, 2.0, waiting=1) == 1       # rule 10
+    assert schedule.lines_target(4, 2.0, waiting=2) == 0       # rule 8
+    assert schedule.lines_target(4, 2.0, waiting=3) == 0
+    assert schedule.lines_target(4, 2.0, waiting=1, inbound_waiting=1) == 0   # rule 11
+
+
+def test_rule9_ringing_counts_toward_two():
+    assert schedule.ringing_allowed(0) is None
+    assert schedule.ringing_allowed(1) == 1
+    assert schedule.ringing_allowed(2) == 0
+
+
+def test_rule1_auto_adjust_near_3_percent():
+    assert schedule.effective_ratio(3.0, 1.0) == 3.0
+    assert schedule.effective_ratio(3.0, 2.5) == 2.0           # halfway down
+    assert schedule.effective_ratio(3.0, 3.0) == 1.0           # at the limit: 1 line per agent
+    assert schedule.effective_ratio(3.0, 9.0, auto_adjust=False) == 3.0
+    assert schedule.effective_ratio(99, 0) == 5.0
+
+
+def test_rule17_hours_9_to_8_client_time():
+    assert schedule.in_hours(ET_10AM.replace(hour=14, minute=30), "FL") is False   # 9:30 ET = 8:30 in FL's Central part
+    assert schedule.in_hours(ET_10AM, "FL") is True
+    assert schedule.in_hours(ET_10AM, "NY") is True
+    assert schedule.in_hours(ET_10AM.replace(hour=13), "NY") is False   # 8 am Eastern
+    assert schedule.in_hours(datetime(2026, 11, 24, 1, 0, tzinfo=timezone.utc), "NY") is False  # 8 pm
+
+
+def test_rule4_and_19_one_set_per_day_new_hour():
+    ok, _ = schedule.can_start_set(ET_10AM, "NY", None, 0)
+    assert ok
+    ok, when = schedule.can_start_set(ET_10AM, "NY", date(2026, 11, 23), 0)        # already today
+    assert not ok and when == datetime(2026, 11, 24, 14, 0, tzinfo=timezone.utc)   # tomorrow 9 am ET
+    ok, when = schedule.can_start_set(ET_10AM, "NY", date(2026, 11, 22), schedule.hour_bit(10))
+    assert not ok and when == datetime(2026, 11, 23, 16, 0, tzinfo=timezone.utc)   # 10 am tried -> 11 am
+    ok, _ = schedule.can_start_set(ET_10AM, "NY", date(2026, 11, 22), schedule.hour_bit(9))
+    assert ok
+
+
+def test_rule20_every_hour_tried_means_recycle():
+    assert len(schedule.HOURS) == 11                          # 9 am ... 7 pm (calls stop at 8 pm)
+    mask = 0
+    for h in schedule.HOURS[:-1]:
+        mask |= schedule.hour_bit(h)
+    assert not schedule.all_hours_tried(mask)
+    assert schedule.all_hours_tried(mask | schedule.hour_bit(19))
+
+
+# ---- Part 2: engine + calls (local Postgres) ---------------------------------------------------
+
+def _db_or_skip():
+    try:
+        from sqlalchemy import text
+        from app.core.database import engine
+
+        conn = engine.connect()
+        conn.execute(text("select 1 from cold_leads limit 1"))
+        conn.rollback()
+        return conn
+    except Exception as exc:  # pragma: no cover - environment dependent
+        pytest.skip(f"local Postgres with the cold tables not available: {exc}")
+
+
+@pytest.fixture
+def env(monkeypatch):
+    from sqlalchemy.orm import Session
+
+    from app.cold_dialer import calls, engine, lists
+    from app.models.tenant import Tenant
+    from app.models.user import User
+    from app.voice_dialer import service as vs
+    from app.voice_dialer import telnyx
+
+    conn = _db_or_skip()
+    trans = conn.begin()
+    db = Session(bind=conn, join_transaction_mode="create_savepoint")
+
+    dialed, hangups, transfers = [], [], []
+    clock = {"now": ET_10AM}
+    monkeypatch.setattr(telnyx, "available", lambda: True)
+    monkeypatch.setattr(telnyx, "simulating", lambda: False)
+    monkeypatch.setattr(telnyx, "create_call", lambda **kw: dialed.append(kw["to"]) or f"call-{len(dialed)}")
+    monkeypatch.setattr(telnyx, "hangup", lambda leg: hangups.append(leg) or True)
+    monkeypatch.setattr(telnyx, "transfer", lambda leg, script: transfers.append(leg) or True)
+    monkeypatch.setattr(vs, "_cps_slot", lambda t: True)
+    monkeypatch.setattr(engine, "_max_per_tick", lambda: 10)
+    real_caller_id = engine._caller_id
+    monkeypatch.setattr(engine, "_caller_id", lambda db, t, **kw: "+15615550100")
+    monkeypatch.setattr(engine, "_now", lambda: clock["now"])
+    monkeypatch.setattr(calls, "_now", lambda: clock["now"])
+    from app.voice_dialer import inbound as _inb
+
+    monkeypatch.setattr(_inb, "_now", lambda: clock["now"])
+
+    tenant = Tenant(name="cold-call-test")
+    db.add(tenant)
+    db.flush()
+    tid = str(tenant.id)
+
+    def agent(name, *, status="AVAILABLE", mode="cold"):
+        from app.models.sms import SmsQueueAgent
+
+        u = User(tenant_id=tenant.id, email=f"{name.lower()}-{uuid.uuid4().hex[:6]}@t.test", password_hash="x",
+                 first_name=name, last_name="T", role="agent", status="active")
+        db.add(u)
+        db.flush()
+        a = SmsQueueAgent(tenant_id=tenant.id, user_id=u.id, status=status, voice_ready=True, voice_mode=mode,
+                          voice_leg_uuid="leg-" + name, voice_line_at=clock["now"], last_active_at=clock["now"])
+        db.add(a)
+        db.flush()
+        return u, a
+
+    def upload(n=6, state="NY", dnc=ET_10AM.date()):
+        rows = "\n".join(f"Person{i},Test,305555{1000 + i},{state}" for i in range(n))
+        return lists.upload(db, tid, "First Name,Last Name,Phone,State\n" + rows, "test.csv", None,
+                            dnc_checked_on=dnc)
+
+    s = engine.get_settings(db, tid)
+    s.enabled = True
+    s.lines_per_agent = 2.0
+    s.max_lines = 5                      # most tests check the PDF's ceiling of 5
+    db.flush()
+    ns = SimpleNamespace(db=db, tenant=tid, agent=agent, upload=upload, settings=s, dialed=dialed,
+                         hangups=hangups, transfers=transfers, clock=clock, engine=engine, calls=calls,
+                         real_caller_id=real_caller_id)
+    try:
+        yield ns
+    finally:
+        db.close()
+        trans.rollback()
+        conn.close()
+
+
+def _cold_atts(e, status=None):
+    from app.models.sms import VoiceCallAttempt
+
+    q = e.db.query(VoiceCallAttempt).filter(VoiceCallAttempt.tenant_id == e.tenant,
+                                            VoiceCallAttempt.cold_lead_id.isnot(None))
+    if status:
+        q = q.filter(VoiceCallAttempt.status.in_(status if isinstance(status, tuple) else (status,)))
+    return q.order_by(VoiceCallAttempt.created_at.asc()).all()
+
+
+def _lead(e, att):
+    from app.models.cold_dialer import ColdLead
+
+    e.db.expire_all()
+    return e.db.query(ColdLead).filter(ColdLead.id == att.cold_lead_id).first()
+
+
+def _ev(e, att, status):
+    return e.calls.on_event(e.db, att, {"status": status, "uuid": att.call_uuid})
+
+
+def test_upload_skips_bad_duplicate_and_dnc(env):
+    from app.sms_queue.services import queue_service as qs
+
+    qs.add_to_dnc(env.db, env.tenant, "+13055551003", "OPTED_OUT")
+    from app.cold_dialer import lists
+
+    csv = ("Name,Phone,State\nAnn Lee,305-555-1001,NY\nBob Ray,3055551001,NY\nCy Doe,12,NY\n"
+           "Di Fox,(305) 555-1003,Florida\nEd Kim,3055551004,florida\n")
+    out = lists.upload(env.db, env.tenant, csv, "x.csv", None)
+    assert out["imported"] == 2
+    assert out["skipped"] == {"duplicates": 1, "dnc": 1, "invalid": 1, "medicare": 0}
+
+
+def test_rule1_dials_agents_times_ratio(env):
+    env.agent("Amy")
+    env.upload(8)
+    env.engine.tick(env.db, env.tenant)
+    assert len(env.dialed) == 2                      # 1 agent x 2 lines
+    env.agent("Bob")
+    env.agent("Cy", status="ON_CALL")                # busy agents still count (predictive)
+    env.engine.tick(env.db, env.tenant)
+    assert len(_cold_atts(env, ("DIALING", "RINGING"))) == 5   # 3 x 2 = 6, capped at 5
+
+
+def test_rule3_three_dials_in_a_row_then_tomorrow(env):
+    env.agent("Amy")
+    env.settings.lines_per_agent = 1.0
+    env.upload(1)
+    for n in range(3):
+        env.engine.tick(env.db, env.tenant)
+        att = _cold_atts(env, ("DIALING",))[0]
+        _ev(env, att, "timeout")
+        lead = _lead(env, att)
+        if n < 2:
+            assert lead.status == "READY" and lead.set_dials == n + 1
+            env.clock["now"] += timedelta(seconds=schedule.REDIAL_GAP_SECONDS)
+    assert len(env.dialed) == 3
+    assert lead.set_dials == 0 and lead.days_tried == 1
+    assert schedule.hours_tried_list(lead.hours_tried) == [10]
+    assert lead.next_dial_at == datetime(2026, 11, 24, 14, 0, tzinfo=timezone.utc)   # rule 4: tomorrow 9 am
+    env.clock["now"] += timedelta(minutes=5)
+    env.engine.tick(env.db, env.tenant)
+    assert len(env.dialed) == 3                      # nothing more today
+
+
+def test_rule19_next_day_uses_a_new_hour(env):
+    env.agent("Amy")
+    env.upload(1)
+    env.engine.tick(env.db, env.tenant)
+    lead = _lead(env, _cold_atts(env)[0])
+    for att in _cold_atts(env, ("DIALING",)):
+        _ev(env, att, "timeout")
+    lead = _lead(env, _cold_atts(env)[0])
+    lead.status, lead.set_dials, lead.set_date, lead.set_hour = "READY", 0, date(2026, 11, 22), None
+    lead.hours_tried = schedule.hour_bit(10)
+    lead.next_dial_at = None
+    env.db.commit()
+    n = len(env.dialed)
+    env.engine.tick(env.db, env.tenant)              # 10 am again, but 10 am was tried
+    assert len(env.dialed) == n
+    env.clock["now"] += timedelta(hours=1)           # 11 am: a new hour
+    env.engine.tick(env.db, env.tenant)
+    assert len(env.dialed) == n + 1
+
+
+def test_rule20_last_hour_tried_goes_to_recycle(env):
+    env.agent("Amy")
+    env.settings.lines_per_agent = 1.0
+    env.upload(1)
+    env.engine.tick(env.db, env.tenant)
+    lead = _lead(env, _cold_atts(env)[0])
+    lead.hours_tried = schedule.ALL_HOURS_MASK & ~schedule.hour_bit(10)
+    lead.set_dials = 3
+    env.db.commit()
+    _ev(env, _cold_atts(env, ("DIALING",))[0], "timeout")
+    lead = _lead(env, _cold_atts(env)[0])
+    assert lead.status == "RECYCLED" and lead.recycled_at is not None
+    from app.cold_dialer import lists
+
+    assert lists.restart_recycled(env.db, env.tenant) == 1
+
+
+def test_rule2_voicemail_hangs_up_and_redials(env):
+    env.agent("Amy")
+    env.settings.lines_per_agent = 1.0
+    env.upload(1)
+    env.engine.tick(env.db, env.tenant)
+    att = _cold_atts(env)[0]
+    _ev(env, att, "machine")
+    assert att.status == "MACHINE" and att.call_uuid in env.hangups
+    lead = _lead(env, att)
+    assert lead.status == "READY" and lead.set_dials == 1
+
+
+def test_rule5_answer_goes_straight_to_a_free_agent(env):
+    amy, _ = env.agent("Amy")
+    env.settings.lines_per_agent = 1.0
+    env.upload(1)
+    env.engine.tick(env.db, env.tenant)
+    att = _cold_atts(env)[0]
+    script, events = env.calls.on_answer(env.db, att, att.call_uuid)
+    assert att.status == "CONNECTED" and str(att.agent_user_id) == str(amy.id)
+    assert any(e["event"] == "voice:connected" for e in events)
+    lead = _lead(env, att)
+    assert lead.status == "REACHED"
+
+
+def test_rules_6_8_9_queue_of_two_then_full(env):
+    amy, _ = env.agent("Amy", status="ON_CALL")      # taking calls but busy
+    env.agent("Bob", status="ON_CALL")
+    env.upload(6)
+    env.engine.tick(env.db, env.tenant)
+    atts = _cold_atts(env, ("DIALING",))
+    assert len(atts) == 4
+    # 1st answer: nobody free -> hold message at once (rule 6); 1 waiting -> only 1 may still ring (rule 10)
+    script, _ = env.calls.on_answer(env.db, atts[0], atts[0].call_uuid)
+    assert atts[0].status == "HOLDING" and "insurance alliance group" in script[0]["text"].lower()
+    assert "press 9" in script[0]["text"].lower()
+    assert len(_cold_atts(env, ("DIALING", "RINGING"))) == 1
+    ringing = _cold_atts(env, ("DIALING", "RINGING"))[0]
+    # 2nd answer: 2 waiting -> every other ringing line hung up (rule 9), no new dials (rule 8)
+    env.calls.on_answer(env.db, ringing, ringing.call_uuid)
+    assert ringing.status == "HOLDING"
+    n = len(env.dialed)
+    env.engine.tick(env.db, env.tenant)
+    assert len(env.dialed) == n and not _cold_atts(env, ("DIALING", "RINGING"))
+    # Cut lines don't use up the lead's dial — or its day: they're dialed again once the queue clears.
+    cut = _cold_atts(env, ("CANCELLED",))
+    assert cut and all(_lead(env, a).set_dials == 0 and _lead(env, a).set_date is None for a in cut)
+    for w in _cold_atts(env, ("HOLDING",)):
+        _ev(env, w, "completed")                  # both waiting callers hang up -> queue empty
+    env.clock["now"] += timedelta(seconds=schedule.REDIAL_GAP_SECONDS + 1)
+    env.engine.tick(env.db, env.tenant)
+    redialed = {a.cold_lead_id for a in _cold_atts(env, ("DIALING",))}
+    assert {a.cold_lead_id for a in cut} & redialed
+
+
+def test_third_answer_in_a_race_is_never_queued(env):
+    env.agent("Amy", status="ON_CALL")
+    env.settings.lines_per_agent = 3.0
+    env.upload(3)
+    env.engine.tick(env.db, env.tenant)
+    a, b, c = _cold_atts(env, ("DIALING",))
+    for x in (a, b):                 # two answered at the same instant: both waiting
+        x.status, x.answered_at = "HOLDING", env.clock["now"]
+    env.db.commit()
+    script, _ = env.calls.on_answer(env.db, c, c.call_uuid)   # the third got through before the hang-up
+    assert c.status == "ABANDONED"
+    assert "call you back" in script[0]["text"].lower() and "press 9" in script[0]["text"].lower()
+    assert _lead(env, c).status == "CALLBACK"
+
+
+def test_waiting_caller_hangs_up_is_abandoned_and_called_back_first(env):
+    env.agent("Amy", status="ON_CALL")
+    env.settings.lines_per_agent = 1.0
+    env.upload(2)
+    env.engine.tick(env.db, env.tenant)
+    att = _cold_atts(env)[0]
+    env.calls.on_answer(env.db, att, att.call_uuid)
+    _ev(env, att, "completed")
+    assert att.status == "ABANDONED"
+    assert _lead(env, att).status == "CALLBACK"
+    from app.cold_dialer import lists
+
+    ov = lists.overview(env.db, env.tenant)
+    assert ov["lists"][0]["abandoned_30d"] == 1 and ov["lists"][0]["answered_30d"] == 1
+
+
+def test_press_9_while_waiting_opts_out(env):
+    env.agent("Amy", status="ON_CALL")
+    env.settings.lines_per_agent = 1.0
+    env.upload(1)
+    env.engine.tick(env.db, env.tenant)
+    att = _cold_atts(env)[0]
+    env.calls.on_answer(env.db, att, att.call_uuid)
+    script, _ = env.calls.on_hold_input(env.db, att, "9")
+    assert "removed" in script[0]["text"].lower()
+    assert _lead(env, att).status == "DNC"
+    from app.sms_queue.services import queue_service as qs
+
+    assert qs.is_dnc(env.db, env.tenant, att.phone_number)
+
+
+def test_waiting_caller_gets_the_next_free_agent(env):
+    from app.voice_dialer import inbound, service as vs
+
+    amy, a = env.agent("Amy", status="ON_CALL")
+    env.settings.lines_per_agent = 1.0
+    env.upload(1)
+    env.engine.tick(env.db, env.tenant)
+    att = _cold_atts(env)[0]
+    env.calls.on_answer(env.db, att, att.call_uuid)
+    a.status = "AVAILABLE"
+    env.db.commit()
+    inbound.serve_holding(env.db, env.tenant, vs.get_settings(env.db, env.tenant))
+    assert att.status == "CONNECTED" and _lead(env, att).status == "REACHED"
+
+
+def test_agent_marks_voicemail_goes_back_to_the_plan(env):
+    from app.models.sms import SmsLead
+    from app.sms_queue.services import queue_service as qs
+
+    amy, _ = env.agent("Amy")
+    env.settings.lines_per_agent = 1.0
+    env.upload(1)
+    env.engine.tick(env.db, env.tenant)
+    att = _cold_atts(env)[0]
+    env.calls.on_answer(env.db, att, att.call_uuid)
+    qs.disposition(env.db, env.tenant, str(amy.id), str(att.sms_lead_id), "VOICEMAIL")
+    lead = _lead(env, att)
+    assert lead.status == "READY" and lead.set_dials == 1
+    assert env.db.query(SmsLead).filter(SmsLead.id == att.sms_lead_id).first().status == "COLD"
+
+
+def test_paused_list_and_switch_off_stop_dialing(env):
+    env.agent("Amy")
+    out = env.upload(2)
+    from app.cold_dialer import lists
+
+    lists.set_status(env.db, env.tenant, out["id"], "PAUSED")
+    env.engine.tick(env.db, env.tenant)
+    assert env.dialed == []
+    lists.set_status(env.db, env.tenant, out["id"], "RUNNING")
+    env.settings.enabled = False
+    env.db.commit()
+    env.engine.tick(env.db, env.tenant)
+    assert env.dialed == []
+
+
+def test_yes_dialer_ignores_cold_calls(env):
+    from app.voice_dialer import service as vs
+
+    env.agent("Amy")
+    env.upload(2)
+    env.engine.tick(env.db, env.tenant)
+    assert _cold_atts(env) and vs._in_flight(env.db, env.tenant) == []
+
+
+# ---- rule 7: five minutes on hold -> keypad call-back offer --------------------------------------
+
+def _hold_one(env, n=1):
+    env.agent("Amy", status="ON_CALL")
+    env.settings.lines_per_agent = 1.0
+    env.upload(n)
+    env.engine.tick(env.db, env.tenant)
+    att = _cold_atts(env)[0]
+    env.calls.on_answer(env.db, att, att.call_uuid)
+    assert att.status == "HOLDING"
+    return att
+
+
+def test_rule7_offer_after_5_minutes_and_pick_a_time(env):
+    att = _hold_one(env)
+    env.clock["now"] += timedelta(seconds=schedule.HOLD_LIMIT_SECONDS)
+    script, _ = env.calls.on_hold_input(env.db, att, None)
+    said = script[0]["text"].lower()
+    assert "press 1" in said and "authorize" in said and "press 9" in said
+    assert att.status == "AUTOMATION"
+    assert env.engine.waiting_counts(env.db, env.tenant) == (0, 0)      # out of the queue: dialing may go on
+    script = env.calls.on_callback_choice(env.db, att, "3", retry=False)
+    assert "tomorrow morning" in script[0]["text"].lower()
+    lead = _lead(env, att)
+    assert lead.status == "CALLBACK" and lead.callback_choice == "TOMORROW_AM" and lead.callback_consent_at
+    assert lead.next_dial_at == datetime(2026, 11, 24, 15, 0, tzinfo=timezone.utc)   # 10 am Eastern tomorrow
+    assert att.status == "ABANDONED"                                     # never reached an agent
+    from app.cold_dialer import lists
+
+    assert lists.overview(env.db, env.tenant)["lists"][0]["abandoned_30d"] == 1
+
+
+def test_rule7_no_answer_twice_still_calls_back(env):
+    att = _hold_one(env)
+    env.clock["now"] += timedelta(seconds=schedule.HOLD_LIMIT_SECONDS + 20)
+    env.engine.tick(env.db, env.tenant)          # the webhook never came back: housekeeping plays the offer
+    assert att.call_uuid in env.transfers and att.status == "AUTOMATION"
+    again = env.calls.on_callback_choice(env.db, att, "", retry=False)
+    assert "did not get that" in again[0]["text"].lower()
+    bye = env.calls.on_callback_choice(env.db, att, "", retry=True)
+    assert "call you back" in bye[0]["text"].lower()
+    lead = _lead(env, att)
+    assert lead.status == "CALLBACK" and lead.callback_consent_at is None
+
+
+def test_callback_dial_happens_before_new_sets(env):
+    att = _hold_one(env, n=3)
+    env.calls.on_callback_choice(env.db, att, None, retry=True)   # not reached; let it settle
+    _ev(env, att, "completed")
+    lead = _lead(env, att)
+    assert lead.status == "CALLBACK"
+    env.clock["now"] += timedelta(minutes=3)
+    env.engine.tick(env.db, env.tenant)
+    first = _cold_atts(env, ("DIALING",))[0]
+    assert first.cold_lead_id == lead.id
+
+
+# ---- rules 11-14: callbacks and who goes first ---------------------------------------------------
+
+def _ring_us(env, phone):
+    from app.voice_dialer import inbound
+
+    script, events = inbound.on_call(env.db, env.tenant, phone, "+15615550100", "leg-in-" + uuid.uuid4().hex[:6])
+    from app.models.sms import VoiceCallAttempt
+
+    att = (env.db.query(VoiceCallAttempt)
+           .filter(VoiceCallAttempt.tenant_id == env.tenant, VoiceCallAttempt.direction == "inbound",
+                   VoiceCallAttempt.phone_number == phone)
+           .order_by(VoiceCallAttempt.created_at.desc()).first())
+    return script, att
+
+
+def test_rules_11_12_missed_our_call_then_rings_back(env, monkeypatch):
+    from app.voice_dialer import inbound
+
+    monkeypatch.setattr(inbound, "is_open", lambda s, now=None: True)
+    env.agent("Amy", status="ON_CALL")
+    env.settings.lines_per_agent = 1.0
+    env.upload(3)
+    env.engine.tick(env.db, env.tenant)
+    out = _cold_atts(env)[0]
+    _ev(env, out, "timeout")                      # they missed our call
+    script, att = _ring_us(env, out.phone_number)
+    assert att.status == "HOLDING" and att.cold_lead_id == out.cold_lead_id
+    said = script[0]["text"]
+    assert said.startswith("Thank you for calling Insurance Alliance Group")     # rule 12 wording
+    n = len(env.dialed)
+    env.clock["now"] += timedelta(seconds=10)
+    env.engine.tick(env.db, env.tenant)
+    assert len(env.dialed) == n                   # rule 11: no dialing while a callback waits
+    # Not counted in the list's answered/abandoned (it's their call, not ours).
+    from app.cold_dialer import lists
+
+    assert lists.overview(env.db, env.tenant)["lists"][0]["answered_30d"] == 0
+
+
+def test_callback_reaches_an_agent_and_stops_the_plan(env, monkeypatch):
+    from app.voice_dialer import inbound
+
+    monkeypatch.setattr(inbound, "is_open", lambda s, now=None: True)
+    amy, _ = env.agent("Amy")
+    env.settings.lines_per_agent = 1.0
+    env.upload(1)
+    env.engine.tick(env.db, env.tenant)
+    out = _cold_atts(env)[0]
+    _ev(env, out, "timeout")
+    env.settings.enabled = False                  # nothing new dialed meanwhile
+    env.db.commit()
+    _script, att = _ring_us(env, out.phone_number)
+    assert att.status == "CONNECTED" and str(att.agent_user_id) == str(amy.id)
+    assert _lead(env, out).status == "REACHED"
+
+
+def test_rules_13_14_queue_order(env):
+    from app.models.sms import VoiceCallAttempt
+    from app.voice_dialer import inbound
+
+    env.upload(1)
+    from app.models.cold_dialer import ColdLead
+
+    cold = env.db.query(ColdLead).filter(ColdLead.tenant_id == env.tenant).first()
+    t0 = env.clock["now"]
+    rows = [  # oldest first: a dialer answer, then a callback, then a texting caller
+        VoiceCallAttempt(tenant_id=env.tenant, phone_number="+13055550001", direction="outbound",
+                         status="HOLDING", cold_lead_id=cold.id, answered_at=t0),
+        VoiceCallAttempt(tenant_id=env.tenant, phone_number="+13055550002", direction="inbound",
+                         status="HOLDING", cold_lead_id=cold.id, answered_at=t0 + timedelta(seconds=5)),
+        VoiceCallAttempt(tenant_id=env.tenant, phone_number="+13055550003", direction="inbound",
+                         status="HOLDING", answered_at=t0 + timedelta(seconds=9)),
+    ]
+    env.db.add_all(rows)
+    env.db.flush()
+    order = [a.phone_number[-1] for a in inbound.holding(env.db, env.tenant)]
+    assert order == ["3", "2", "1"]               # texting caller, then callback, then dialer answer
+
+
+
+# ---- agents choose: Auto dialer (YES calls) or Cold calls ------------------------------------
+
+def test_auto_dialer_agents_never_get_cold_calls(env):
+    env.agent("Yoli", mode="yes")                 # chose Auto dialer
+    env.upload(3)
+    env.engine.tick(env.db, env.tenant)
+    assert env.dialed == []                       # nobody chose Cold calls -> nothing dialed
+    env.agent("Cora", status="ON_CALL")           # a cold agent, busy
+    env.settings.lines_per_agent = 1.0
+    env.engine.tick(env.db, env.tenant)
+    att = _cold_atts(env)[0]
+    env.calls.on_answer(env.db, att, att.call_uuid)
+    assert att.status == "HOLDING"                # the free Auto dialer agent is NOT used
+
+
+def test_cold_agents_never_get_yes_calls(env):
+    from app.voice_dialer import service as vs
+
+    env.agent("Cora")                             # chose Cold calls
+    assert vs._ready_agents(env.db, env.tenant, "yes") == []
+    yoli, _ = env.agent("Yoli", mode="yes")
+    assert [str(a.user_id) for a in vs._ready_agents(env.db, env.tenant, "yes")] == [str(yoli.id)]
+
+
+def test_texting_caller_waiting_for_auto_dialer_agents_doesnt_stop_cold_dialing(env):
+    from app.models.sms import VoiceCallAttempt
+
+    env.agent("Cora")
+    env.agent("Yoli", mode="yes", status="ON_CALL")
+    env.db.add(VoiceCallAttempt(tenant_id=env.tenant, phone_number="+13055550009", direction="inbound",
+                                status="HOLDING", answered_at=env.clock["now"]))
+    env.db.flush()
+    assert env.engine.waiting_counts(env.db, env.tenant) == (0, 0)
+    env.upload(2)
+    env.engine.tick(env.db, env.tenant)
+    assert env.dialed                              # cold agents keep working their lists
+
+
+# ---- rules 5-10, stricter checks -----------------------------------------------------------------
+
+PDF_HOLD_MESSAGE = (
+    "Thank you for answering, this is Insurance Alliance Group. All of our agents are currently busy "
+    "helping other customers. Please stay on the line and the next available agent will be right with you. "
+    "To opt out of future calls, press 9."
+)
+
+
+def test_rule5_free_agent_wins_over_busy_one(env):
+    env.agent("Busy", status="ON_CALL")
+    free, _ = env.agent("Free")
+    env.settings.lines_per_agent = 1.0
+    env.upload(1)
+    env.engine.tick(env.db, env.tenant)
+    att = _cold_atts(env)[0]
+    script, _ = env.calls.on_answer(env.db, att, att.call_uuid)
+    assert att.status == "CONNECTED" and str(att.agent_user_id) == str(free.id)
+    assert not any("busy helping" in (s.get("text") or "").lower() for s in script)   # no hold message
+
+
+def test_rule6_exact_pdf_wording_then_music(env):
+    att = _hold_one(env)
+    script = env.calls.hold_script(att, first=True)
+    assert script[0]["action"] == "talk" and script[0]["text"] == PDF_HOLD_MESSAGE
+    assert script[1]["action"] == "stream"                         # hold music right after the message
+    assert script[2]["action"] == "input"                          # listens for 9 the whole time
+
+
+def test_rule7_not_before_5_minutes(env):
+    att = _hold_one(env)
+    env.clock["now"] += timedelta(seconds=schedule.HOLD_LIMIT_SECONDS - 1)   # 4:59
+    script, _ = env.calls.on_hold_input(env.db, att, None)
+    assert att.status == "HOLDING" and "press 1" not in script[0]["text"].lower()
+    env.clock["now"] += timedelta(seconds=1)                                 # 5:00
+    script, _ = env.calls.on_hold_input(env.db, att, None)
+    assert att.status == "AUTOMATION" and "authorize" in script[0]["text"].lower()
+
+
+def test_rule8_never_dials_with_two_waiting_whatever_the_staffing(env):
+    for n in ("A", "B", "C", "D", "E"):
+        env.agent(n, status="ON_CALL")
+    env.settings.lines_per_agent = 5.0
+    env.upload(10)
+    env.engine.tick(env.db, env.tenant)
+    a = _cold_atts(env, ("DIALING",))[0]
+    env.calls.on_answer(env.db, a, a.call_uuid)
+    b = _cold_atts(env, ("DIALING", "RINGING"))[0]                # the one line left ringing (rule 10)
+    env.calls.on_answer(env.db, b, b.call_uuid)
+    assert a.status == b.status == "HOLDING"
+    n = len(env.dialed)
+    for _ in range(5):                                             # tick after tick: still nothing
+        env.clock["now"] += timedelta(seconds=5)
+        env.engine.tick(env.db, env.tenant)
+    assert len(env.dialed) == n and not _cold_atts(env, ("DIALING", "RINGING"))
+    _ev(env, a, "completed")                                       # one leaves -> 1 waiting -> 1 line
+    env.clock["now"] += timedelta(seconds=5)
+    env.engine.tick(env.db, env.tenant)
+    assert len(_cold_atts(env, ("DIALING", "RINGING"))) == 1
+    _ev(env, b, "completed")                                       # queue clear -> back to full speed
+    env.clock["now"] += timedelta(seconds=5)
+    env.engine.tick(env.db, env.tenant)
+    assert len(_cold_atts(env, ("DIALING", "RINGING"))) == 5
+
+
+def test_rule9_tick_hangs_up_ringing_lines_at_two(env):
+    env.agent("Amy", status="ON_CALL")
+    env.settings.lines_per_agent = 5.0
+    env.upload(5)
+    env.engine.tick(env.db, env.tenant)
+    atts = _cold_atts(env, ("DIALING",))
+    assert len(atts) == 5
+    for x in atts[:2]:                       # two got into the queue without on_answer's own check
+        x.status, x.answered_at = "HOLDING", env.clock["now"]
+    env.db.commit()
+    env.engine.tick(env.db, env.tenant)
+    assert not _cold_atts(env, ("DIALING", "RINGING"))
+    assert all(a.call_uuid in env.hangups for a in atts[2:])       # really hung up at the carrier
+
+
+def test_rule10_one_waiting_means_one_line(env):
+    env.agent("Amy", status="ON_CALL")
+    env.agent("Bob", status="ON_CALL")
+    env.settings.lines_per_agent = 5.0
+    env.upload(10)
+    env.engine.tick(env.db, env.tenant)
+    assert len(_cold_atts(env, ("DIALING",))) == 5                 # 5 lines while nobody waits
+    first = _cold_atts(env, ("DIALING",))[0]
+    env.calls.on_answer(env.db, first, first.call_uuid)            # 1 waiting
+    assert len(_cold_atts(env, ("DIALING", "RINGING"))) == 1       # 5 -> 1 at once
+    for _ in range(3):
+        env.clock["now"] += timedelta(seconds=5)
+        env.engine.tick(env.db, env.tenant)
+        assert len(_cold_atts(env, ("DIALING", "RINGING"))) <= 1   # never more than 1 while 1 waits
+
+
+# ---- rules 11-12, stricter checks ----------------------------------------------------------------
+
+PDF_CALLBACK_MESSAGE = (
+    "Thank you for calling Insurance Alliance Group. All of our agents are currently busy helping "
+    "other customers. Please stay on the line and the next available agent will be right with you."
+)
+
+
+def _callback_waiting(env, monkeypatch):
+    from app.voice_dialer import inbound
+
+    monkeypatch.setattr(inbound, "is_open", lambda s, now=None: True)
+    env.agent("Amy", status="ON_CALL")
+    env.settings.lines_per_agent = 3.0
+    env.upload(6)
+    env.engine.tick(env.db, env.tenant)
+    out = _cold_atts(env)[0]
+    _ev(env, out, "timeout")
+    script, att = _ring_us(env, out.phone_number)
+    return script, att
+
+
+def test_rule12_exact_pdf_wording_then_music(env, monkeypatch):
+    script, att = _callback_waiting(env, monkeypatch)
+    assert script[0]["text"] == PDF_CALLBACK_MESSAGE
+    assert script[1]["action"] == "stream"
+
+
+def test_rule12_callback_gets_the_5_minute_offer_too(env, monkeypatch):
+    _script, att = _callback_waiting(env, monkeypatch)
+    env.clock["now"] += timedelta(seconds=schedule.HOLD_LIMIT_SECONDS)
+    script, _ = env.calls.on_hold_input(env.db, att, None)
+    assert att.status == "AUTOMATION" and "authorize" in script[0]["text"].lower()
+
+
+def test_rule11_ringing_lines_cut_and_dialing_resumes_at_zero(env, monkeypatch):
+    _script, att = _callback_waiting(env, monkeypatch)
+    for _ in range(3):
+        env.clock["now"] += timedelta(seconds=5)
+        env.engine.tick(env.db, env.tenant)
+        assert not [a for a in _cold_atts(env, ("DIALING", "RINGING")) if a.direction == "outbound"
+                    and a.created_at and a.created_at > att.created_at]   # nothing NEW dialed
+    _ev(env, att, "completed")                       # the callback leaves -> queue at 0
+    n = len(env.dialed)
+    env.clock["now"] += timedelta(seconds=5)
+    env.engine.tick(env.db, env.tenant)
+    assert len(env.dialed) > n                       # dialing starts again on its own
+
+
+# ---- "Both calls": one agent takes Auto dialer (texting) AND cold calls (rule 16) ----------------
+
+def test_both_agent_takes_yes_and_cold_calls(env):
+    from app.voice_dialer import service as vs
+
+    bo, _ = env.agent("Bo", mode="both")
+    assert [str(a.user_id) for a in vs._ready_agents(env.db, env.tenant, "yes")] == [str(bo.id)]
+    assert [str(a.user_id) for a in vs._ready_agents(env.db, env.tenant, "cold")] == [str(bo.id)]
+    assert env.engine.agents_taking_calls(env.db, env.tenant) == 1      # cold pacing counts them
+    env.settings.lines_per_agent = 1.0
+    env.upload(1)
+    env.engine.tick(env.db, env.tenant)
+    att = _cold_atts(env)[0]
+    env.calls.on_answer(env.db, att, att.call_uuid)
+    assert att.status == "CONNECTED" and str(att.agent_user_id) == str(bo.id)
+
+
+def test_cold_answer_goes_to_cold_only_agent_before_a_both_agent(env):
+    env.agent("Bo", mode="both")                     # longest idle, but keeps free for texting calls
+    env.clock["now"] += timedelta(seconds=30)
+    cora, _ = env.agent("Cora")
+    env.settings.lines_per_agent = 1.0
+    env.upload(1)
+    env.engine.tick(env.db, env.tenant)
+    att = _cold_atts(env)[0]
+    env.calls.on_answer(env.db, att, att.call_uuid)
+    assert str(att.agent_user_id) == str(cora.id)
+
+
+def test_texting_caller_waiting_for_both_agents_stops_cold_dialing(env):
+    from app.models.sms import VoiceCallAttempt
+
+    env.agent("Bo", mode="both", status="ON_CALL")
+    env.agent("Yoli", mode="yes", status="ON_CALL")
+    env.db.add(VoiceCallAttempt(tenant_id=env.tenant, phone_number="+13055550009", direction="inbound",
+                                status="HOLDING", answered_at=env.clock["now"]))
+    env.db.flush()
+    assert env.engine.waiting_counts(env.db, env.tenant) == (1, 1)      # texting caller first: cold waits
+    env.upload(2)
+    env.engine.tick(env.db, env.tenant)
+    assert env.dialed == []
+
+
+def test_rule16_yes_dialer_answer_before_cold_callbacks_and_answers(env):
+    from app.models.sms import VoiceCallAttempt
+    from app.voice_dialer import inbound
+
+    env.upload(1)
+    from app.models.cold_dialer import ColdLead
+
+    cold = env.db.query(ColdLead).filter(ColdLead.tenant_id == env.tenant).first()
+    t0 = env.clock["now"]
+    env.db.add_all([
+        VoiceCallAttempt(tenant_id=env.tenant, phone_number="+13055550001", direction="outbound",
+                         status="HOLDING", cold_lead_id=cold.id, answered_at=t0),
+        VoiceCallAttempt(tenant_id=env.tenant, phone_number="+13055550002", direction="inbound",
+                         status="HOLDING", cold_lead_id=cold.id, answered_at=t0 + timedelta(seconds=5)),
+        VoiceCallAttempt(tenant_id=env.tenant, phone_number="+13055550003", direction="outbound",
+                         status="HOLDING", answered_at=t0 + timedelta(seconds=9)),     # Auto dialer YES answer
+    ])
+    env.db.flush()
+    assert [a.phone_number[-1] for a in inbound.holding(env.db, env.tenant)] == ["3", "2", "1"]
+
+
+def test_agent_can_choose_both(env):
+    from app.models.user import User
+    from app.voice_dialer import service as vs
+
+    u = User(tenant_id=env.tenant, email=f"pick-{uuid.uuid4().hex[:6]}@t.test", password_hash="x",
+             first_name="Pick", last_name="T", role="agent", status="active")
+    env.db.add(u)
+    env.db.flush()
+    vs.set_ready(env.db, env.tenant, str(u.id), True, "both")
+    assert vs.agent_state(env.db, env.tenant, str(u.id))["agent"]["mode"] == "both"
+
+
+# ---- "Most lines at once" starts at 3 (owner, 2026-11-24); 5 stays the ceiling ----------------
+
+def test_most_lines_default_is_3_and_caps_dialing(env):
+    from app.models.cold_dialer import ColdDialerSettings
+
+    fresh = ColdDialerSettings(tenant_id=env.tenant)
+    assert schedule.DEFAULT_MAX_LINES == 3 and env.engine.settings_dict(fresh)["max_lines"] == 3
+    env.settings.max_lines = 3
+    env.settings.lines_per_agent = 3.0
+    env.agent("Amy")
+    env.agent("Bob")
+    env.upload(10)
+    env.engine.tick(env.db, env.tenant)
+    assert len(_cold_atts(env, ("DIALING", "RINGING"))) == 3          # 2 x 3 = 6, capped at 3
+    assert env.engine.update_settings(env.db, env.tenant, {"max_lines": 9})["max_lines"] == 5   # never over 5
+
+
+# ---- caller ID: client's state, same number days 1-2, switch on day 3 (Stan, 2026-11-24) ---------
+
+TX1, TX2, FL1, NY1 = "+12145550001", "+15125550002", "+13055550003", "+12125550004"
+
+
+def test_keep_number_two_days_then_switch():
+    assert [schedule.keep_number(d) for d in range(6)] == [False, True, False, True, False, True]
+
+
+def test_caller_id_rotation_over_days(env, monkeypatch):
+    from app.voice_dialer import service as vs
+
+    monkeypatch.setattr(vs, "fleet_numbers", lambda: [NY1, TX1, TX2, FL1])
+    monkeypatch.setattr(env.engine, "_caller_id", env.real_caller_id)
+    env.agent("Amy")
+    env.settings.lines_per_agent = 1.0
+    env.upload(1, state="TX")
+    env.clock["now"] = ET_10AM + timedelta(hours=3)          # 11 am in El Paso (TX's Mountain part)
+    used_by_day = []
+    for day in range(4):
+        froms = []
+        for _ in range(3):                                   # one attempt = 3 dials in a row
+            env.engine.tick(env.db, env.tenant)
+            att = _cold_atts(env, ("DIALING",))[0]
+            froms.append(att.from_number)
+            _ev(env, att, "timeout")
+            env.clock["now"] += timedelta(seconds=schedule.REDIAL_GAP_SECONDS)
+        assert len(set(froms)) == 1                          # same number for the 3 dials (rule 3)
+        used_by_day.append(froms[0])
+        lead = _lead(env, att)
+        env.clock["now"] = lead.next_dial_at + timedelta(hours=4 + day)   # next day, a new hour (rule 19)
+    assert all(n in (TX1, TX2) for n in used_by_day)         # Texas lead -> Texas numbers only
+    assert used_by_day[0] == used_by_day[1]                  # days 1-2: same number (6 dials)
+    assert used_by_day[2] != used_by_day[1]                  # day 3: switched
+    assert used_by_day[3] == used_by_day[2]                  # day 4: kept
+
+
+def test_caller_id_no_number_in_state_uses_any(env, monkeypatch):
+    from app.voice_dialer import service as vs
+
+    monkeypatch.setattr(vs, "fleet_numbers", lambda: [TX1, FL1])
+    assert env.real_caller_id(env.db, env.tenant, state="NY") in (TX1, FL1)
+    assert env.real_caller_id(env.db, env.tenant, state="FL") == FL1
+    assert env.real_caller_id(env.db, env.tenant, state="FL", avoid=FL1) == FL1   # only one: keep it
+
+
+# ---- number protection + calling laws (spam-flag research, 2026-11-24) ------------------------
+
+def test_number_cap_and_warmup_pure():
+    assert schedule.number_cap(50, None, warmup=False) == 50
+    assert schedule.number_cap(50, 0) == 20                    # brand-new number
+    assert schedule.number_cap(50, 7) == 35                    # halfway through warm-up
+    assert schedule.number_cap(50, 14) == 50
+    assert schedule.number_cap(5, 99) == schedule.NUMBER_CAP_MIN
+    assert schedule.dials_per_day(2) == 2 and schedule.dials_per_day(9) == 3
+
+
+def test_florida_oklahoma_3_in_24_hours_pure():
+    t = ET_10AM
+    three = [t - timedelta(hours=20), t - timedelta(hours=19, minutes=59), t - timedelta(hours=19, minutes=58)]
+    assert schedule.wait_for_24h_limit("NY", three, 3, t) is None            # other states: no extra limit
+    assert schedule.wait_for_24h_limit("FL", [], 3, t) is None
+    assert schedule.wait_for_24h_limit("FL", three[:1], 1, t) is None        # 2 of 3 used -> a callback fits
+    when = schedule.wait_for_24h_limit("ok", three, 1, t)
+    assert when == three[0] + timedelta(hours=24, seconds=1)                  # the oldest falls out first
+    assert schedule.wait_for_24h_limit("FL", three, 3, t) == three[2] + timedelta(hours=24, seconds=1)
+
+
+def test_dnc_fresh_and_flag_warning_pure():
+    today = date(2026, 11, 23)
+    assert schedule.dnc_fresh(today, today) and schedule.dnc_fresh(today - timedelta(days=31), today)
+    assert not schedule.dnc_fresh(today - timedelta(days=32), today)
+    assert not schedule.dnc_fresh(None, today) and not schedule.dnc_fresh(today + timedelta(days=1), today)
+    assert schedule.looks_flagged(40, 2, 200, 40)          # 5% vs 20% -> people stopped answering
+    assert not schedule.looks_flagged(40, 7, 200, 40)
+    assert not schedule.looks_flagged(5, 0, 200, 40)       # too few calls to tell
+
+
+def test_rejected_call_ends_the_day(env):
+    env.agent("Amy")
+    env.settings.lines_per_agent = 1.0
+    env.upload(1)
+    env.engine.tick(env.db, env.tenant)
+    att = _cold_atts(env, ("DIALING",))[0]
+    _ev(env, att, "busy")                                  # declined / busy: no redial in 3 s
+    lead = _lead(env, att)
+    assert lead.status == "READY" and lead.set_dials == 0 and lead.days_tried == 1
+    assert lead.next_dial_at == datetime(2026, 11, 24, 14, 0, tzinfo=timezone.utc)
+    env.clock["now"] += timedelta(seconds=10)
+    env.engine.tick(env.db, env.tenant)
+    assert len(env.dialed) == 1
+
+
+def test_two_dials_per_day_setting(env):
+    env.agent("Amy")
+    env.settings.lines_per_agent = 1.0
+    env.settings.dials_per_day = 2
+    env.upload(1)
+    for _ in range(2):
+        env.engine.tick(env.db, env.tenant)
+        _ev(env, _cold_atts(env, ("DIALING",))[0], "timeout")
+        env.clock["now"] += timedelta(seconds=schedule.REDIAL_GAP_SECONDS)
+    env.engine.tick(env.db, env.tenant)
+    assert len(env.dialed) == 2
+    lead = _lead(env, _cold_atts(env)[0])
+    assert lead.days_tried == 1 and lead.set_dials == 0
+
+
+def test_list_needs_a_fresh_dnc_check(env):
+    from app.cold_dialer import lists
+
+    env.agent("Amy")
+    out = env.upload(2, dnc=None)
+    assert out["dnc_ok"] is False
+    env.engine.tick(env.db, env.tenant)
+    assert env.dialed == []                                # never checked -> doesn't dial
+    with pytest.raises(ValueError):
+        lists.mark_dnc_checked(env.db, env.tenant, out["id"], "2026-10-01")   # 53 days old
+    out = lists.mark_dnc_checked(env.db, env.tenant, out["id"], None)          # today
+    assert out["dnc_ok"] is True and out["dnc_checked_on"] == "2026-11-23"
+    env.engine.tick(env.db, env.tenant)
+    assert len(env.dialed) == 2
+    env.clock["now"] += timedelta(days=32)                 # the check expires after 31 days
+    assert env.engine._candidates(env.db, env.tenant, env.clock["now"]) == []
+
+
+def test_medicare_rows_are_skipped(env):
+    from app.cold_dialer import lists
+
+    csv = ("Name,Phone,State,Plan,Medicare ID\nAnn Lee,3055552001,NY,ACA,\nBob Ray,3055552002,NY,Medicare Advantage,\n"
+           "Cy Doe,3055552003,NY,,1EG4-TE5-MK73\nDi Fox,3055552004,NY,Part D,\nEd Kim,3055552005,NY,Marketplace,No\n")
+    out = lists.upload(env.db, env.tenant, csv, "m.csv", None, dnc_checked_on="2026-11-23")
+    assert out["imported"] == 2 and out["skipped"]["medicare"] == 3
+
+
+def test_florida_callback_waits_for_the_24_hour_window(env):
+    env.agent("Amy")
+    env.settings.lines_per_agent = 1.0
+    env.upload(1, state="FL")
+    first = env.clock["now"]
+    for _ in range(3):
+        env.engine.tick(env.db, env.tenant)
+        _ev(env, _cold_atts(env, ("DIALING",))[0], "timeout")
+        env.clock["now"] += timedelta(seconds=schedule.REDIAL_GAP_SECONDS)
+    lead = _lead(env, _cold_atts(env)[0])
+    lead.status, lead.next_dial_at = "CALLBACK", env.clock["now"]      # e.g. hung up on hold earlier
+    env.db.flush()
+    env.engine.tick(env.db, env.tenant)
+    assert len(env.dialed) == 3                                        # a 4th call in 24 h is illegal in FL
+    lead = _lead(env, _cold_atts(env)[0])
+    assert lead.status == "CALLBACK" and lead.next_dial_at == first + timedelta(hours=24, seconds=1)
+
+
+def test_number_cap_rest_and_health(env, monkeypatch):
+    from app.cold_dialer import lists
+    from app.models.sms import VoiceCallAttempt
+    from app.voice_dialer import service as vs
+
+    NY1, NY2 = "+12125550101", "+12125550102"
+    monkeypatch.setattr(vs, "fleet_numbers", lambda: [NY1, NY2])
+    env.settings.number_daily_cap = 10
+    env.settings.warmup = False
+    for i in range(10):
+        env.db.add(VoiceCallAttempt(tenant_id=env.tenant, phone_number=f"+1305555{3000 + i}", from_number=NY1,
+                                    direction="outbound", status="NO_ANSWER", created_at=env.clock["now"]))
+    env.db.flush()
+    assert env.real_caller_id(env.db, env.tenant, state="NY") == NY2          # NY1 hit today's cap
+    env.engine.rest_number(env.db, env.tenant, NY2, 3)
+    assert env.real_caller_id(env.db, env.tenant, state="NY") is None         # nothing usable: no dialing
+    health = {n["number"]: n for n in lists.number_health(env.db, env.settings, env.clock["now"])}
+    assert health[NY1]["calls_today"] == 10 and health[NY1]["usable"] is False
+    assert health[NY2]["rested_until"] and health[NY2]["usable"] is False
+    env.engine.rest_number(env.db, env.tenant, NY2, 0)
+    assert env.real_caller_id(env.db, env.tenant, state="NY") == NY2
+    env.settings.warmup = True                                                # NY2 never called -> 20 today
+    assert lists.number_health(env.db, env.settings, env.clock["now"])[1]["cap_today"] == 10

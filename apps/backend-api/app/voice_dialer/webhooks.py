@@ -42,6 +42,16 @@ def answer(db: Session, data: dict, params: dict) -> tuple[list[dict], list[dict
     if params.get("leg") == "agent" and params.get("u"):
         return service.on_agent_line(db, params["u"], leg)
 
+    # 1a) Cold calling (app/cold_dialer): its own answer rules — an agent now,
+    #     else the hold message within 2 seconds.
+    if params.get("leg") == "cold":
+        from app.cold_dialer import calls as cold_calls
+
+        att = service.find_attempt(db, params.get("a"), leg)
+        if att is None or not att.cold_lead_id:
+            return [{"action": "talk", "text": "Goodbye."}], []
+        return cold_calls.on_answer(db, att, leg)
+
     # 1) Our outbound call to a customer was answered: hold them silently while
     #    machine detection decides (the "human" event bridges them).
     if params.get("leg") == "customer":
@@ -99,6 +109,12 @@ def event(db: Session, data: dict, params: dict) -> list[dict]:
         return []
     leg = data.get("uuid") or data.get("call_uuid")
     att = service.find_attempt(db, params.get("a"), leg)
+    if att is not None and att.cold_lead_id:
+        from app.cold_dialer import calls as cold_calls
+
+        events = cold_calls.on_event(db, att, data)
+        events += service.tick(db, str(att.tenant_id))  # runs the cold tick too
+        return events
     if att is not None:
         events = service.on_call_event(db, att, data)
         events += service.tick(db, str(att.tenant_id))  # a slot may have freed up
@@ -155,6 +171,10 @@ def hold(db: Session, data: dict, params: dict) -> tuple[list[dict], list[dict]]
     att = service.find_attempt(db, params.get("a"), None)
     dtmf = data.get("dtmf")
     digits = dtmf.get("digits") if isinstance(dtmf, dict) else data.get("dtmf")
+    if att is not None and att.cold_lead_id:
+        from app.cold_dialer import calls as cold_calls
+
+        return cold_calls.on_hold_input(db, att, digits)
     return inbound.on_hold_input(db, att, digits)
 
 
@@ -165,3 +185,15 @@ def optout(db: Session, data: dict, params: dict) -> list[dict]:
     dtmf = data.get("dtmf")
     digits = dtmf.get("digits") if isinstance(dtmf, dict) else data.get("dtmf")
     return service.on_optout(db, att, digits)
+
+
+def cold_callback(db: Session, data: dict, params: dict) -> list[dict]:
+    """Cold calling, rule 7: the keypad answer to "pick a call-back time"."""
+    from app.cold_dialer import calls as cold_calls
+
+    att = service.find_attempt(db, params.get("a"), None)
+    if att is None or not att.cold_lead_id:
+        return [{"action": "talk", "text": "Goodbye."}]
+    dtmf = data.get("dtmf")
+    digits = dtmf.get("digits") if isinstance(dtmf, dict) else data.get("dtmf")
+    return cold_calls.on_callback_choice(db, att, digits, retry=params.get("n") == "1")

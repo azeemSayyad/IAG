@@ -1,0 +1,455 @@
+"""Cold calling — upload a CSV, list the lists, pause / resume / remove, the
+recycle queue, and the page's overview numbers.
+
+A row is skipped when: no usable US phone, the number is on Do-Not-Call, it is
+already on another live cold list (one person, one dialing plan), or it looks like
+a Medicare lead (CMS bans cold calling for Medicare Advantage / Part D).
+
+A list dials only while its national Do-Not-Call check is at most 31 days old
+(FTC rule): the manager enters the date it was checked, on upload or later.
+"""
+from __future__ import annotations
+
+import re
+from datetime import date, datetime, timedelta, timezone
+
+from sqlalchemy import func
+from sqlalchemy.orm import Session
+
+from app.cold_dialer import engine, schedule
+from app.models.cold_dialer import ColdLead, ColdList
+from app.models.sms import SmsDoNotCall, VoiceCallAttempt
+from app.sms_queue.services import pool_ingest
+from app.voice_dialer import replies, rules
+
+MAX_ROWS = 20000
+LIVE = ("READY", "DIALING", "CALLBACK")
+MEDICARE = re.compile(r"\b(medicare|mapd|medigap|part\s*d)\b", re.I)
+NOT_SET = {"", "no", "n", "false", "0", "none", "n/a", "na", "-", "not eligible"}
+
+
+def is_medicare(row: dict) -> bool:
+    """A Medicare lead: any cell says Medicare / MAPD / Medigap / Part D, or a
+    Medicare column (e.g. "Medicare ID", "Medicare eligible") has a real value."""
+    for h, raw in row.items():
+        v = pool_ingest._clean_value(raw)
+        if h and MEDICARE.search(str(h)) and v.lower() not in NOT_SET:
+            return True
+        if v and MEDICARE.search(v):
+            return True
+    return False
+
+
+def parse_day(value) -> date | None:
+    if value in (None, ""):
+        return None
+    if isinstance(value, date):
+        return value
+    try:
+        return date.fromisoformat(str(value).strip()[:10])
+    except ValueError:
+        raise ValueError("DNC check date must look like 2026-11-24.")
+
+
+def _check_dnc_day(day: date | None) -> date | None:
+    if day is None:
+        return None
+    today = engine.today_et()
+    if day > today:
+        raise ValueError("The DNC check date can't be in the future.")
+    if not schedule.dnc_fresh(day, today):
+        raise ValueError(f"That DNC check is over {schedule.DNC_SCRUB_DAYS} days old — check the list again first.")
+    return day
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _iso(d) -> str | None:
+    return d.isoformat() if d else None
+
+
+# ---- upload ----------------------------------------------------------------------------
+
+def upload(db: Session, tenant_id: str, content: str, name: str, user_id: str | None,
+           dnc_checked_on: date | str | None = None) -> dict:
+    checked = _check_dnc_day(parse_day(dnc_checked_on))
+    headers, rows = pool_ingest.parse_csv(content)
+    if not headers:
+        raise ValueError("The file has no header row.")
+    if len(rows) > MAX_ROWS:
+        raise ValueError(f"Up to {MAX_ROWS:,} rows per upload.")
+    mapping = pool_ingest.map_headers(headers)
+    core, extra = mapping["core"], mapping["extra"]
+    if "phone" not in core:
+        raise ValueError("No phone column found — the file needs a Phone / Mobile / Cell column.")
+
+    dnc = {d for (d,) in db.query(SmsDoNotCall.phone_number).filter(SmsDoNotCall.tenant_id == tenant_id).all()}
+    dnc_last10 = {replies.last10(d) for d in dnc}
+    live = {
+        p for (p,) in db.query(ColdLead.phone_number)
+        .join(ColdList, ColdList.id == ColdLead.list_id)
+        .filter(ColdLead.tenant_id == tenant_id, ColdLead.status.in_(LIVE), ColdList.deleted_at.is_(None))
+        .all()
+    }
+    lst = ColdList(tenant_id=tenant_id, name=(name or "list.csv").strip()[:255], uploaded_by=user_id,
+                   total_rows=len(rows), dnc_checked_on=checked)
+    db.add(lst)
+    db.flush()
+
+    def val(row, field):
+        h = core.get(field)
+        return pool_ingest._clean_value(row.get(h)) if h else ""
+
+    seen: set[str] = set()
+    imported = dup = dnc_n = bad = medicare = 0
+    for i, row in enumerate(rows, start=1):
+        phone = replies.normalize_phone(val(row, "phone"))
+        if not phone:
+            bad += 1
+            continue
+        if phone in seen or phone in live:
+            dup += 1
+            continue
+        if replies.last10(phone) in dnc_last10:
+            dnc_n += 1
+            continue
+        if is_medicare(row):
+            medicare += 1
+            continue
+        seen.add(phone)
+        first, last = val(row, "first_name"), val(row, "last_name")
+        if not (first or last) and val(row, "full_name"):
+            parts = val(row, "full_name").split()
+            first, last = parts[0], " ".join(parts[1:])
+        state_raw = val(row, "state")
+        fields = [[h, pool_ingest._clean_value(row.get(h))] for h in extra if pool_ingest._clean_value(row.get(h))]
+        address = pool_ingest._compose_address(val(row, "address"), val(row, "city"), state_raw, val(row, "zip_code"))
+        db.add(ColdLead(
+            tenant_id=tenant_id, list_id=lst.id, row_no=i, phone_number=phone,
+            first_name=first[:120] or None, last_name=last[:120] or None,
+            state=rules.state_code(state_raw), details={"fields": fields, "address": address},
+        ))
+        imported += 1
+        if imported % 500 == 0:
+            db.flush()
+    lst.imported, lst.skipped_duplicates, lst.skipped_dnc, lst.skipped_invalid = imported, dup, dnc_n, bad
+    lst.skipped_medicare = medicare
+    if not imported:
+        db.rollback()
+        raise ValueError(f"No leads were added from {len(rows)} rows ({dup} duplicates, {dnc_n} on Do-Not-Call, "
+                         f"{medicare} Medicare, {bad} without a usable phone).")
+    db.commit()
+    return list_dict(db, lst)
+
+
+# ---- lists -----------------------------------------------------------------------------
+
+def _counts(db: Session, list_ids: list) -> dict:
+    out: dict = {}
+    if not list_ids:
+        return out
+    for lid, status, n in (
+        db.query(ColdLead.list_id, ColdLead.status, func.count(ColdLead.id))
+        .filter(ColdLead.list_id.in_(list_ids))
+        .group_by(ColdLead.list_id, ColdLead.status)
+        .all()
+    ):
+        out.setdefault(str(lid), {})[status] = n
+    return out
+
+
+def list_dict(db: Session, lst: ColdList, counts: dict | None = None, abandon: dict | None = None) -> dict:
+    c = (counts if counts is not None else _counts(db, [lst.id])).get(str(lst.id), {})
+    answered, abandoned = (abandon if abandon is not None else engine.list_abandon(db, lst.tenant_id, [lst.id])).get(
+        str(lst.id), (0, 0))
+    return {
+        "id": str(lst.id),
+        "name": lst.name,
+        "status": lst.status,
+        "created_at": _iso(lst.created_at),
+        "total_rows": lst.total_rows,
+        "imported": lst.imported,
+        "skipped": {"duplicates": lst.skipped_duplicates, "dnc": lst.skipped_dnc, "invalid": lst.skipped_invalid,
+                    "medicare": lst.skipped_medicare or 0},
+        "dnc_checked_on": _iso(lst.dnc_checked_on),
+        "dnc_ok": schedule.dnc_fresh(lst.dnc_checked_on, engine.today_et()),
+        "dnc_expires_on": _iso(lst.dnc_checked_on + timedelta(days=schedule.DNC_SCRUB_DAYS))
+                          if lst.dnc_checked_on else None,
+        "leads": {k: c.get(k, 0) for k in ("READY", "DIALING", "CALLBACK", "REACHED", "RECYCLED", "DNC", "REMOVED")},
+        "answered_30d": answered,
+        "abandoned_30d": abandoned,
+        "abandon_pct_30d": schedule.abandon_pct(answered, abandoned),
+    }
+
+
+def all_lists(db: Session, tenant_id: str) -> list[dict]:
+    rows = (
+        db.query(ColdList)
+        .filter(ColdList.tenant_id == tenant_id, ColdList.deleted_at.is_(None))
+        .order_by(ColdList.created_at.desc())
+        .all()
+    )
+    ids = [r.id for r in rows]
+    counts = _counts(db, ids)
+    abandon = engine.list_abandon(db, tenant_id, ids) if ids else {}
+    return [list_dict(db, r, counts, abandon) for r in rows]
+
+
+def _get(db: Session, tenant_id: str, list_id: str) -> ColdList:
+    lst = (
+        db.query(ColdList)
+        .filter(ColdList.id == list_id, ColdList.tenant_id == tenant_id, ColdList.deleted_at.is_(None))
+        .first()
+    )
+    if lst is None:
+        raise LookupError("List not found")
+    return lst
+
+
+def set_status(db: Session, tenant_id: str, list_id: str, status: str) -> dict:
+    lst = _get(db, tenant_id, list_id)
+    lst.status = "PAUSED" if status == "PAUSED" else "RUNNING"
+    db.commit()
+    return list_dict(db, lst)
+
+
+def mark_dnc_checked(db: Session, tenant_id: str, list_id: str, day) -> dict:
+    """The manager checked this list against the national DNC registry on `day`
+    (default today): it may dial for 31 days from then."""
+    lst = _get(db, tenant_id, list_id)
+    lst.dnc_checked_on = _check_dnc_day(parse_day(day) or engine.today_et())
+    db.commit()
+    return list_dict(db, lst)
+
+
+def remove(db: Session, tenant_id: str, list_id: str) -> dict:
+    """Stop dialing a list for good. Leads are kept (calls point at them);
+    ringing calls finish on their own."""
+    lst = _get(db, tenant_id, list_id)
+    lst.deleted_at = _now()
+    lst.status = "PAUSED"
+    db.query(ColdLead).filter(ColdLead.list_id == lst.id, ColdLead.status.in_(("READY", "CALLBACK"))).update(
+        {"status": "REMOVED", "next_dial_at": None}, synchronize_session=False)
+    db.commit()
+    return {"ok": True}
+
+
+# ---- leads -----------------------------------------------------------------------------
+
+def lead_dict(l: ColdLead, list_name: str | None = None) -> dict:
+    return {
+        "id": str(l.id),
+        "list_id": str(l.list_id),
+        "list_name": list_name,
+        "name": f"{l.first_name or ''} {l.last_name or ''}".strip() or None,
+        "phone_number": l.phone_number,
+        "state": l.state,
+        "status": l.status,
+        "set_dials": l.set_dials,
+        "days_tried": l.days_tried,
+        "hours_tried": schedule.hours_tried_list(l.hours_tried or 0),
+        "total_dials": l.total_dials,
+        "last_result": l.last_result,
+        "last_dial_at": _iso(l.last_dial_at),
+        "next_dial_at": _iso(l.next_dial_at),
+        "reached_at": _iso(l.reached_at),
+        "recycled_at": _iso(l.recycled_at),
+        "callback_choice": l.callback_choice,
+        "callback_consent_at": _iso(l.callback_consent_at),
+    }
+
+
+def leads(db: Session, tenant_id: str, status: str | None = None, list_id: str | None = None,
+          limit: int = 100, offset: int = 0) -> dict:
+    q = (
+        db.query(ColdLead, ColdList.name)
+        .join(ColdList, ColdList.id == ColdLead.list_id)
+        .filter(ColdLead.tenant_id == tenant_id, ColdList.deleted_at.is_(None))
+    )
+    if status:
+        q = q.filter(ColdLead.status == status)
+    if list_id:
+        q = q.filter(ColdLead.list_id == list_id)
+    total = q.count()
+    rows = (q.order_by(ColdLead.last_dial_at.desc().nullslast(), ColdLead.row_no.asc())
+            .offset(max(0, offset)).limit(max(1, min(limit, 500))).all())
+    return {"total": total, "items": [lead_dict(l, n) for l, n in rows]}
+
+
+def restart_recycled(db: Session, tenant_id: str, lead_ids: list[str] | None = None, list_id: str | None = None) -> int:
+    """Recycle queue -> dial again from scratch (all hours untried)."""
+    q = db.query(ColdLead).filter(ColdLead.tenant_id == tenant_id, ColdLead.status == "RECYCLED")
+    if lead_ids:
+        q = q.filter(ColdLead.id.in_(lead_ids))
+    if list_id:
+        q = q.filter(ColdLead.list_id == list_id)
+    n = q.update({"status": "READY", "hours_tried": 0, "set_dials": 0, "set_date": None, "next_dial_at": None,
+                  "recycled_at": None}, synchronize_session=False)
+    db.commit()
+    return n
+
+
+# ---- overview ---------------------------------------------------------------------------
+
+def overview(db: Session, tenant_id: str, period: str = "today", date_from: str | None = None,
+             date_to: str | None = None) -> dict:
+    from app.voice_dialer import service as vs
+
+    s = engine.get_settings(db, tenant_id)
+    waiting, inbound_waiting = engine.waiting_counts(db, tenant_id)
+    staffed = engine.agents_taking_calls(db, tenant_id)
+    worst = engine.worst_abandon_pct(db, tenant_id)
+    ratio = schedule.effective_ratio(s.lines_per_agent, worst, bool(s.auto_adjust))
+    flying = engine.cold_in_flight(db, tenant_id)
+    if period not in vs.PERIODS:
+        period = "today"
+    start, end = vs.period_bounds(period, date_from, date_to)
+
+    def in_period(q):
+        if start is not None:
+            q = q.filter(VoiceCallAttempt.created_at >= start)
+        if end is not None:
+            q = q.filter(VoiceCallAttempt.created_at < end)
+        return q
+
+    by = dict(
+        in_period(db.query(VoiceCallAttempt.status, func.count(VoiceCallAttempt.id)))
+        .filter(VoiceCallAttempt.tenant_id == tenant_id, VoiceCallAttempt.cold_lead_id.isnot(None),
+                VoiceCallAttempt.direction == "outbound")
+        .group_by(VoiceCallAttempt.status)
+        .all()
+    )
+    humans = (
+        in_period(db.query(func.count(VoiceCallAttempt.id)))
+        .filter(VoiceCallAttempt.tenant_id == tenant_id, VoiceCallAttempt.cold_lead_id.isnot(None),
+                VoiceCallAttempt.direction == "outbound", VoiceCallAttempt.human_at.isnot(None))
+        .scalar() or 0
+    )
+    waiting_rows = (
+        db.query(VoiceCallAttempt)
+        .filter(VoiceCallAttempt.tenant_id == tenant_id, VoiceCallAttempt.status.in_(engine.WAITING))
+        .order_by(*_queue_order())
+        .all()
+    )
+    now = _now()
+    numbers = number_health(db, s, now)
+    db.commit()
+    return {
+        "settings": engine.settings_dict(s),
+        "available": telnyx_available(),
+        "simulate": telnyx_simulating(),
+        "rules": {"hour_start": schedule.HOUR_START, "hour_end": schedule.HOUR_END,
+                  "dials_per_set": schedule.dials_per_day(s.dials_per_day), "queue_limit": schedule.QUEUE_LIMIT,
+                  "max_lines": schedule.MAX_LINES, "hold_limit_seconds": schedule.HOLD_LIMIT_SECONDS,
+                  "abandon_limit_pct": schedule.ABANDON_LIMIT_PCT, "dnc_scrub_days": schedule.DNC_SCRUB_DAYS,
+                  "strict_24h_states": sorted(schedule.STRICT_24H_STATES),
+                  "warmup_start": schedule.WARMUP_START, "warmup_days": schedule.WARMUP_DAYS},
+        "live": {
+            "agents_taking_calls": staffed,
+            "waiting": waiting,
+            "inbound_waiting": inbound_waiting,
+            "ringing": len(flying),
+            "ratio": ratio,
+            "lines_target": schedule.lines_target(staffed, ratio, waiting, inbound_waiting, s.max_lines)
+                            if s.enabled else 0,
+            "worst_abandon_pct": worst,
+            # every caller ID at today's cap or resting -> the dialer can't place a call
+            "numbers_full": bool(numbers) and not any(n["usable"] for n in numbers),
+            "calls": [{
+                "id": str(a.id), "phone_number": a.phone_number, "status": a.status,
+                "seconds": int((now - a.created_at).total_seconds()) if a.created_at else 0,
+            } for a in flying],
+            "queue": [{
+                "id": str(a.id), "phone_number": a.phone_number,
+                # rule 13's order: texting callers, then our callbacks, then dialer answers
+                "kind": "dialer" if a.direction == "outbound" else ("callback" if a.cold_lead_id else "texting"),
+                "seconds": int((now - (a.answered_at or a.created_at)).total_seconds()),
+            } for a in waiting_rows],
+        },
+        "period": period,
+        "today": {
+            "dials": sum(by.values()),
+            "answered": humans,
+            "connected": by.get("CONNECTED", 0) + by.get("COMPLETED", 0),
+            "voicemail": by.get("MACHINE", 0),
+            "no_answer": by.get("NO_ANSWER", 0) + by.get("BUSY", 0),
+            "abandoned": by.get("ABANDONED", 0) + by.get("AUTOMATION", 0),
+            "cut_by_queue": by.get("CANCELLED", 0),
+            "failed": by.get("FAILED", 0),
+        },
+        "lists": all_lists(db, tenant_id),
+        "numbers": numbers,
+    }
+
+
+def number_health(db: Session, s, now: datetime) -> list[dict]:
+    """Each of our caller IDs: calls today vs its cap (warm-up), resting, and the
+    live-answer rate of the last 2 days vs the 2 weeks before — a sudden drop is the
+    first sign of a "Spam Likely" label (schedule.looks_flagged)."""
+    from app.core.area_codes import state_of_number
+
+    book = engine.NumberBook(db, s, now)
+    if not book.fleet:
+        return []
+    recent0, base0 = now - timedelta(days=2), now - timedelta(days=16)
+    human = VoiceCallAttempt.human_at.isnot(None)
+    stats = {
+        n: (int(a or 0), int(b or 0), int(c or 0), int(d or 0))
+        for n, a, b, c, d in (
+            db.query(
+                VoiceCallAttempt.from_number,
+                func.count(VoiceCallAttempt.id).filter(VoiceCallAttempt.created_at >= recent0),
+                func.count(VoiceCallAttempt.id).filter(VoiceCallAttempt.created_at >= recent0, human),
+                func.count(VoiceCallAttempt.id).filter(VoiceCallAttempt.created_at < recent0),
+                func.count(VoiceCallAttempt.id).filter(VoiceCallAttempt.created_at < recent0, human),
+            )
+            .filter(VoiceCallAttempt.from_number.in_(book.fleet), VoiceCallAttempt.direction == "outbound",
+                    VoiceCallAttempt.status != "CANCELLED", VoiceCallAttempt.created_at >= base0)
+            .group_by(VoiceCallAttempt.from_number)
+            .all()
+        )
+    }
+
+    def rate(calls, humans):
+        return round(humans / calls * 100, 1) if calls else None
+
+    out = []
+    for n in book.fleet:
+        rc, rh, bc, bh = stats.get(n, (0, 0, 0, 0))
+        days = book.days_active(n)
+        until = book.rested.get(n)
+        out.append({
+            "number": n,
+            "state": state_of_number(n),
+            "calls_today": book.used.get(n, 0),
+            "cap_today": book.cap(n),
+            "warming_up": bool(s.warmup) and days < schedule.WARMUP_DAYS,
+            "days_active": days,
+            "rested_until": _iso(until),
+            "usable": book.ok(n),
+            "answer_rate_2d": rate(rc, rh),
+            "answer_rate_before": rate(bc, bh),
+            "calls_2d": rc,
+            "possibly_flagged": schedule.looks_flagged(rc, rh, bc, bh),
+        })
+    return out
+
+
+def _queue_order():
+    from app.voice_dialer import inbound
+
+    return inbound.queue_order()
+
+
+def telnyx_available() -> bool:
+    from app.voice_dialer import telnyx
+
+    return telnyx.available()
+
+
+def telnyx_simulating() -> bool:
+    from app.voice_dialer import telnyx
+
+    return telnyx.simulating()

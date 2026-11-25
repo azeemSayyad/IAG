@@ -3,6 +3,7 @@ import PortalShell from "./components/PortalShell";
 import SmsQueue from "./pages/SmsQueue";
 import SmsManager from "./pages/SmsManager";
 import AutoDialer from "./pages/AutoDialer";
+import ColdCalling from "./pages/ColdCalling";
 import SmsMonitoring from "./pages/SmsMonitoring";
 import SalesDashboard from "./pages/SalesDashboard";
 import Expenses from "./pages/Expenses";
@@ -69,6 +70,11 @@ export default function App() {
         <Route
           path="/dialer"
           element={canSeeManager() ? <AutoDialer /> : <Navigate to={home} replace />}
+        />
+        {/* Cold Calling (lists we never texted, Dialer Logic PDF): owner only (super_admin + dev). */}
+        <Route
+          path="/cold"
+          element={owner ? <ColdCalling /> : <Navigate to={home} replace />}
         />
         {/* SMS Monitoring: dev only. */}
         <Route

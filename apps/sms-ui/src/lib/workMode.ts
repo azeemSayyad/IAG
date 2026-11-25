@@ -2,19 +2,31 @@ import { api } from "./api";
 
 /* How an agent works this session — ONE system at a time (owner, 2026-11-17):
      "sms"    = SMS leads: the pool offers leads in the popup; no dialer calls.
-     "dialer" = Auto dialer: the browser phone line takes live calls; no pool popups.
+     "dialer" = Auto dialer: the phone line takes YES-reply (texting) calls; no pool popups.
+     "cold"   = Cold calls: the phone line takes cold-calling list calls (app/cold_dialer).
+     "both"   = Both calls: the phone line takes Auto dialer AND cold calls; texting calls
+                always reach them first (Dialer Logic rule 16).
    The server holds the truth (sms_queue_agents.voice_ready + status); this
    file only remembers that the agent CHOSE in this browser tab, so a fresh
    login always asks again. sessionStorage survives reloads and page changes in
    the same tab, and is gone in a new tab / after closing the browser. */
 
-export type WorkMode = "sms" | "dialer";
+export type WorkMode = "sms" | "dialer" | "cold" | "both";
+export type VoiceMode = "yes" | "cold" | "both";
+
+/** Server phone mode (sms_queue_agents.voice_mode) <-> the agent's choice. */
+export function modeFromServer(m?: string | null): WorkMode {
+  return m === "cold" ? "cold" : m === "both" ? "both" : "dialer";
+}
+export function voiceModeFor(m: WorkMode): VoiceMode | null {
+  return m === "dialer" ? "yes" : m === "cold" ? "cold" : m === "both" ? "both" : null;
+}
 const KEY = "iagWorkMode";
 
 export function getWorkMode(): WorkMode | null {
   try {
     const v = sessionStorage.getItem(KEY);
-    return v === "sms" || v === "dialer" ? v : null;
+    return v === "sms" || v === "dialer" || v === "cold" || v === "both" ? v : null;
   } catch {
     return null;
   }
@@ -44,11 +56,11 @@ export function freshStart(): Promise<void> {
       const [s, c, d] = await Promise.all([
         api<{ status: string }>("/sms/queue/status"),
         api<{ lead: { status: string } | null }>("/sms/queue/current"),
-        api<{ agent: { ready: boolean } }>("/voice/dialer/state").catch(() => null),
+        api<{ agent: { ready: boolean; mode?: string } }>("/voice/dialer/state").catch(() => null),
       ]);
       const ready = !!d?.agent?.ready;
       if (c.lead?.status === "IN_PROGRESS" || s.status === "ON_CALL") {
-        setWorkMode(ready ? "dialer" : "sms");
+        setWorkMode(ready ? modeFromServer(d?.agent?.mode) : "sms");
         return;
       }
       if (s.status && s.status !== "OFFLINE") {

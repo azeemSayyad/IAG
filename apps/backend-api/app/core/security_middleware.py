@@ -69,6 +69,7 @@ class SecurityMiddleware(BaseHTTPMiddleware):
             "/ingestion/campaigns/upload",
             "/training/steps",  # training video uploads (admin-only, can be hundreds of MB)
             "/sms/pool/upload",  # direct-to-pool CSV (admin-only; its own 30 MB cap in routers/pool.py)
+            "/cold/lists/upload",  # cold-calling CSV (super_admin; its own 30 MB cap in cold_dialer/router.py)
         ),
     ):
         super().__init__(app)

@@ -132,11 +132,13 @@ def owner_state(db: Session, tenant_id, user_id) -> str:
     return "busy"
 
 
-def anyone_taking_calls(db: Session, tenant_id) -> bool:
+def anyone_taking_calls(db: Session, tenant_id, mode: str | None = None, exact: bool = False) -> bool:
+    """Is any agent on a phone line who takes `mode` calls ("both" agents take
+    either; exact=True: only agents who chose exactly that mode)."""
     from app.core.active_agents import active_user_clause
     from app.models.user import User
 
-    return (
+    q = (
         db.query(SmsQueueAgent.id)
         .join(User, User.id == SmsQueueAgent.user_id)
         .filter(
@@ -145,9 +147,23 @@ def anyone_taking_calls(db: Session, tenant_id) -> bool:
             SmsQueueAgent.status.in_(("AVAILABLE", "ON_CALL")),
             active_user_clause(),
         )
-        .first()
-        is not None
     )
+    if mode:
+        modes = (mode,) if exact or mode == "both" else (mode, "both")
+        q = q.filter(SmsQueueAgent.voice_mode.in_(modes))
+    return q.first() is not None
+
+
+def agent_mode(db: Session, att: VoiceCallAttempt) -> str | None:
+    """Which agents may take this call. Agents choose in Lead Manager:
+    Auto dialer ("yes") takes texting callers, Cold calls ("cold") takes cold
+    answers and callbacks from people we cold-called. Someone who rang US is
+    never stranded: if nobody in their pool is taking calls, either pool will do
+    (None). A cold-dialer answer only ever goes to cold agents."""
+    mode = "cold" if att.cold_lead_id else "yes"
+    if att.direction == "outbound":
+        return mode
+    return mode if anyone_taking_calls(db, att.tenant_id, mode) else None
 
 
 # ---- Open hours ------------------------------------------------------------------
@@ -315,9 +331,26 @@ def holding(db: Session, tenant_id) -> list[VoiceCallAttempt]:
     return (
         db.query(VoiceCallAttempt)
         .filter(VoiceCallAttempt.tenant_id == tenant_id, VoiceCallAttempt.status == "HOLDING")
-        .order_by(VoiceCallAttempt.answered_at.asc())
+        .order_by(*queue_order())
         .all()
     )
+
+
+def queue_order():
+    """Who gets the next free agent (Dialer Logic rules 13-14):
+    1. texting-campaign callers (rang us, not from a cold list) and Auto dialer
+       answers to YES replies — always first (rule 16)
+    2. callbacks from people we cold-called who missed our call
+    3. cold-dialer answers waiting in the queue
+    then the longest waiting first."""
+    from sqlalchemy import case
+
+    rank = case(
+        ((VoiceCallAttempt.cold_lead_id.isnot(None)) & (VoiceCallAttempt.direction == "outbound"), 2),
+        (VoiceCallAttempt.cold_lead_id.isnot(None), 1),
+        else_=0,   # texting campaign: they rang us, or the Auto dialer reached a YES reply (rule 16)
+    )
+    return (rank, VoiceCallAttempt.answered_at.asc())
 
 
 # ---- The answer: where does this caller go? -----------------------------------------
@@ -371,8 +404,12 @@ def connect(db: Session, att: VoiceCallAttempt, lead: SmsLead, agent: SmsQueueAg
         att.ended_at = _now()
         agent.current_lead_id = None
         agent.status = "AVAILABLE"
-        lead.status = "QUEUED"
+        lead.status = "COLD" if att.cold_lead_id else "QUEUED"
         lead.assigned_agent_id = None
+        if att.cold_lead_id:
+            from app.cold_dialer import calls as cold_calls
+
+            cold_calls.after_miss(db, att, "FAILED")
         db.commit()
         if script_out is not None:
             script_out.clear()
@@ -381,6 +418,10 @@ def connect(db: Session, att: VoiceCallAttempt, lead: SmsLead, agent: SmsQueueAg
             telnyx.hangup(att.call_uuid)
         return []
     set_owner(db, tenant_id, att.phone_number, agent.user_id)
+    if att.cold_lead_id:
+        from app.cold_dialer import calls as cold_calls
+
+        cold_calls.on_connected(db, att)
     card = service.lead_card(db, lead, att)
     return [
         _evt("user", agent.user_id, "voice:connected", card),
@@ -424,7 +465,8 @@ def _try_serve(db: Session, att: VoiceCallAttempt, s: VoiceDialerSettings, now: 
         only = owner  # still worth waiting for their own agent
     if not _lock(db, att):
         return False, []
-    agent = service._claim_agent(db, tenant_id, lead, prefer_user_id=owner, only_user_id=only)
+    agent = service._claim_agent(db, tenant_id, lead, prefer_user_id=owner, only_user_id=only,
+                                 mode=agent_mode(db, att))
     if agent is None:
         _unlock(db, att)
         return False, []
@@ -439,8 +481,8 @@ def serve_holding(db: Session, tenant_id, s: VoiceDialerSettings) -> list[dict]:
     for att in holding(db, tenant_id):
         done, ev = _try_serve(db, att, s, now, None)
         events += ev
-        if done:
-            continue
+        if done or att.cold_lead_id:
+            continue  # a cold answer's hold limit is app/cold_dialer's (housekeeping)
         if _held_seconds(att, now) >= _max_hold(s) + HOLD_GRACE_SECONDS and _lock(db, att):
             try:
                 telnyx.transfer(att.call_uuid, callback_script(timed_out=True))
@@ -514,9 +556,18 @@ def on_call(db: Session, tenant_id, phone: str, to_raw: str | None, leg_uuid: st
     from app.sms_queue.services import queue_service as qs
     from app.voice_dialer import service
 
+    from app.cold_dialer import calls as cold_calls
+
     s = service.get_settings(db, tenant_id)
     now = _now()
     lead = service.find_lead(db, tenant_id, phone)
+    # Someone we cold-called rings back (rules 11-12) — unless they are a
+    # texting client too (a live texting lead wins: those callers come first).
+    cold = cold_calls.find_for_phone(db, tenant_id, phone)
+    if cold is not None and (lead is None or lead.source == "COLD" or lead.status in ("DISPOSITIONED", "COLD")):
+        lead = cold_calls.sms_lead_for(db, cold)
+    else:
+        cold = None
     if lead is None:
         src = service._source_lead(db, tenant_id, phone)
         name = f"{getattr(src, 'first_name', '') or ''} {getattr(src, 'last_name', '') or ''}".strip() if src else ""
@@ -530,7 +581,7 @@ def on_call(db: Session, tenant_id, phone: str, to_raw: str | None, leg_uuid: st
     att = VoiceCallAttempt(
         tenant_id=tenant_id, sms_lead_id=lead.id, phone_number=phone,
         from_number=replies.normalize_phone(to_raw), direction="inbound", call_uuid=leg_uuid,
-        status="ANSWERED", answered_at=now, human_at=now,
+        status="ANSWERED", answered_at=now, human_at=now, cold_lead_id=cold.id if cold is not None else None,
     )
     db.add(att)
     db.flush()
@@ -565,21 +616,31 @@ def on_call(db: Session, tenant_id, phone: str, to_raw: str | None, leg_uuid: st
 
     kind, who = route(db, tenant_id, phone)
     if kind == "claim":
-        agent = service._claim_agent(db, tenant_id, lead, only_user_id=who) if who else None
-        agent = agent or service._claim_agent(db, tenant_id, lead)
+        pool = agent_mode(db, att)
+        agent = service._claim_agent(db, tenant_id, lead, only_user_id=who, mode=pool) if who else None
+        agent = agent or service._claim_agent(db, tenant_id, lead, mode=pool)
         if agent is not None:
             script: list[dict] = []
             events = connect(db, att, lead, agent, script)
             return script, events
         who = None
     if not anyone_taking_calls(db, tenant_id):
+        if cold is not None:
+            att.status, att.error, att.ended_at = "MISSED", "nobody taking calls — call back", now
+            cold_calls.want_callback(cold, att, now + timedelta(minutes=2))
+            db.commit()
+            return nobody_script(s), [_evt("tenant", tenant_id, "cold:updated", {"reason": "callback_missed"})]
         return nobody_script(s), schedule_callback(db, att, s, "nobody taking calls — call back")
     att.status = "HOLDING"
     att.hold_for_user_id = who
+    if cold is not None:
+        att.cold_waited = True
     db.commit()
     events = [_evt("tenant", tenant_id, "voice:dialer_updated", {"reason": "caller_holding"})]
     if who:
         events.append(_evt("user", who, "voice:holding", {"phone_number": phone, "customer_name": lead.customer_name}))
+    if cold is not None:
+        return cold_calls.hold_script(att, first=True), events   # rule 12 wording
     return hold_script(att, first=True), events
 
 

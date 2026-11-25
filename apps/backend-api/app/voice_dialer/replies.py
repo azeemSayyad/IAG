@@ -2,7 +2,8 @@
 
 THE RULE (owner's decision): every reply to our outreach is called, EXCEPT a
 negative one. Negative = opt-out (STOP, unsubscribe, cancel, "block",
-"do not disturb"/DND…), a plain no / "not interested", abuse (profanity,
+"do not disturb"/DND…), a plain no / "not interested", a reply with a link in
+it (spam, 2026-11-24), abuse (profanity,
 slurs, threats, "scam"), or "wrong number". Every negative puts the number on
 Do-Not-Call forever. Everything else is called: "who is this?", "where are
 you?", "I'm fine", "I'm good", "did you eat?", "maybe", "how much?", "not now",
@@ -95,6 +96,21 @@ ABUSE_PATTERNS = re.compile(
 )
 
 
+# A link in the reply (owner, 2026-11-24: a client answered with a YouTube link
+# and was put in the dial list) = spam / not a real answer -> negative, Do-Not-Call.
+# Email addresses are removed first so "my email is ann@gmail.com" is never a link.
+EMAIL = re.compile(r"\S+@\S+\.\S+")
+LINK = re.compile(
+    r"https?://|\bwww\.\S"
+    r"|\b(?:youtu\.be|bit\.ly|tinyurl\.com|t\.co|tiktok\.com|instagram\.com|facebook\.com|fb\.me)\b"
+    r"|\b[a-z0-9-]+\.(?:com|net|org|ly|co|io|me|be|gl|info|biz|xyz|link|app|tv|us)/\S"
+)
+
+
+def has_link(text: str | None) -> bool:
+    return bool(LINK.search(EMAIL.sub(" ", (text or "").lower())))
+
+
 def _is_clear_yes(raw: str, t: str, low: str) -> bool:
     words = t.split()
     if words and (words[0] in YES_WORDS or re.fullmatch(r"y+e+s+|o+k+(a+y+)?|y+e+a+h*|y+e+p+|y+u+p+|s+u+r+e+", words[0])):
@@ -115,7 +131,7 @@ def classify(text: str | None) -> str:
         return ABUSE
     if WRONG_PHRASES.search(low):
         return WRONG
-    if t in NEGATIVE_EXACT or NEGATIVE_PHRASES.search(low) or raw.strip() in ("👎", "🖕"):
+    if t in NEGATIVE_EXACT or NEGATIVE_PHRASES.search(low) or raw.strip() in ("👎", "🖕") or has_link(raw):
         return NEGATIVE
     if _is_clear_yes(raw, t, low):
         return YES

@@ -1,5 +1,6 @@
 """YES-reply auto dialer — the pure rules (no DB, no network)."""
 from datetime import datetime, timezone
+from types import SimpleNamespace
 
 import pytest
 
@@ -290,3 +291,68 @@ def test_insults_are_abuse(text):
 ])
 def test_ordinary_words_are_not_abuse(text):
     assert replies.classify(text) not in replies.NEGATIVE_KINDS
+
+
+# ---- Links are negative (owner, 2026-11-24: a YouTube link was put in the dial list)
+
+@pytest.mark.parametrize("text", [
+    "https://youtube.com/shorts/S_kd8xYz", "http://foo.example/x", "www.something.com",
+    "youtu.be/abc123", "check this bit.ly", "lol tiktok.com/@me/video/1", "Yes https://youtube.com/watch?v=1",
+])
+def test_a_link_is_negative(text):
+    assert replies.classify(text) == replies.NEGATIVE
+
+
+@pytest.mark.parametrize("text", [
+    "my email is ann@gmail.com", "Oscar, is this free?", "I have Ambetter", "2.5 dollars", "Yes.", "ok. thanks",
+])
+def test_no_link_no_block(text):
+    assert replies.classify(text) != replies.NEGATIVE
+
+
+# ---- Manager stops one call by hand ------------------------------------------
+
+def _stop_fixture(monkeypatch, status, live=None):
+    import uuid
+
+    from app.voice_dialer import service
+
+    lead = SimpleNamespace(id=uuid.uuid4(), status=status, phone_number="+13055550101", disposition=None,
+                           dispositioned_at=None, next_dial_at=object(), assigned_agent_id=None)
+    dnc, hung = [], []
+
+    class Q:
+        def filter(self, *a, **k): return self
+        def order_by(self, *a): return self
+        def first(self): return lead
+
+    db = SimpleNamespace(query=lambda *a: Q(), commit=lambda: None)
+    monkeypatch.setattr(service, "_live_attempt_for_lead", lambda _db, _id: live)
+    monkeypatch.setattr(service, "_hangup_after_commit", lambda _db, legs: hung.extend(legs))
+    monkeypatch.setattr(service.qs, "add_to_dnc", lambda _db, _t, phone, reason: dnc.append((phone, reason)))
+    return service, db, lead, dnc, hung
+
+
+def test_stop_calling_closes_the_lead(monkeypatch):
+    service, db, lead, dnc, _ = _stop_fixture(monkeypatch, "READY_TO_CALL")
+    service.stop_calling(db, "t1", str(lead.id), block=False)
+    assert lead.status == "DISPOSITIONED" and lead.next_dial_at is None and dnc == []
+
+
+def test_stop_calling_can_also_block(monkeypatch):
+    service, db, lead, dnc, _ = _stop_fixture(monkeypatch, "READY_TO_CALL")
+    service.stop_calling(db, "t1", str(lead.id), block=True)
+    assert dnc == [("+13055550101", "MANUAL")]
+
+
+def test_stop_calling_hangs_up_a_ringing_call(monkeypatch):
+    service, db, lead, _, hung = _stop_fixture(monkeypatch, "DIALING", SimpleNamespace(status="RINGING", call_uuid="leg1"))
+    service.stop_calling(db, "t1", str(lead.id))
+    assert hung == ["leg1"] and lead.status == "DISPOSITIONED"
+
+
+def test_stop_calling_leaves_a_connected_call_to_the_agent(monkeypatch):
+    service, db, lead, _, hung = _stop_fixture(monkeypatch, "DIALING", SimpleNamespace(status="CONNECTED", call_uuid="leg1"))
+    with pytest.raises(ValueError):
+        service.stop_calling(db, "t1", str(lead.id))
+    assert hung == [] and lead.status == "DIALING"

@@ -105,6 +105,7 @@ export default function TextCampaigns() {
   const [openId, setOpenId] = useState<string | null>(null);
   const [showAll, setShowAll] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
+  const [confirmId, setConfirmId] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     try {
@@ -125,6 +126,20 @@ export default function TextCampaigns() {
     setBusy(c.id);
     try {
       await api(`/voice/dialer/campaigns/${c.id}/${action}`, { method: "POST" });
+      await load();
+    } catch (e) {
+      setError(errText(e));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  // Done / Stopped / Draft: off the list. A sent campaign is only hidden (replies still reach us).
+  const remove = async (c: Campaign) => {
+    setBusy(c.id);
+    try {
+      await api(`/voice/dialer/campaigns/${c.id}`, { method: "DELETE" });
+      setConfirmId(null);
       await load();
     } catch (e) {
       setError(errText(e));
@@ -192,7 +207,18 @@ export default function TextCampaigns() {
                 <div className="hidden text-xs text-ink-muted md:block">
                   <b className="text-ink">{n(k.replied)}</b> replied · <b className="text-success">{n(k.positive)}</b> to call · {n(k.opted_out)} opted out
                 </div>
-                <div className="flex justify-end" onClick={(e) => e.stopPropagation()}>
+                <div className="flex items-center justify-end gap-1.5" onClick={(e) => e.stopPropagation()}>
+                  {(c.status === "COMPLETED" || c.status === "STOPPED" || c.status === "DRAFT") && (
+                    confirmId === c.id ? (
+                      <>
+                        <button disabled={busy === c.id} onClick={() => remove(c)} className={`${btn} bg-danger text-white`}>Remove</button>
+                        <button onClick={() => setConfirmId(null)} className={btnGhost}>Keep</button>
+                      </>
+                    ) : (
+                      <button onClick={() => setConfirmId(c.id)} title="Remove from the list — replies still reach us"
+                        className={`${btnGhost} text-danger`}>Remove</button>
+                    )
+                  )}
                   {(c.status === "DRAFT" || c.status === "PAUSED") && (
                     <button disabled={busy === c.id} onClick={() => act(c, "start")} className={btnPrimary}>
                       {c.status === "DRAFT" ? "Start" : "Resume"}
@@ -353,6 +379,7 @@ function CampaignDrawer({ c, ov, onClose, reload }: {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [confirmStop, setConfirmStop] = useState(false);
+  const [confirmRemove, setConfirmRemove] = useState(false);
   const [flt, setFlt] = useState("all");
   const [q, setQ] = useState("");
   const [rows, setRows] = useState<Recipient[]>([]);
@@ -416,6 +443,15 @@ function CampaignDrawer({ c, ov, onClose, reload }: {
       sub={<><Pill status={c.status} /> <span className="ml-1">{c.file_name || ""}{c.started_at ? ` · started ${when(c.started_at)}` : ` · uploaded ${when(c.created_at)}`}</span></>}
       footer={<>
         {c.status === "DRAFT" && <button onClick={remove} disabled={busy} className={`${btnGhost} mr-auto text-danger`}>Delete</button>}
+        {(c.status === "COMPLETED" || c.status === "STOPPED") && (
+          confirmRemove ? (
+            <span className="mr-auto flex items-center gap-1.5 text-xs text-ink-muted">
+              Remove from the list? Replies still reach us.
+              <button onClick={remove} disabled={busy} className={`${btn} bg-danger text-white`}>Remove</button>
+              <button onClick={() => setConfirmRemove(false)} className={btnGhost}>Keep</button>
+            </span>
+          ) : <button onClick={() => setConfirmRemove(true)} className={`${btnGhost} mr-auto text-danger`}>Remove campaign</button>
+        )}
         {(c.status === "RUNNING" || c.status === "PAUSED") && (
           confirmStop ? (
             <span className="mr-auto flex items-center gap-1.5 text-xs text-ink-muted">

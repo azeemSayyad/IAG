@@ -40,6 +40,7 @@ type Card = {
   dob: string | null;
   yes_reply: string | null;
   list_name: string | null;
+  source?: string;
   notes: string | null;
   details?: DetailField[];
   call: CallInfo;
@@ -397,6 +398,12 @@ export default function AgentLine() {
               <h3 className="m-0 font-bold" style={{ fontSize: 15 }}>
                 {pop.call?.direction === "inbound" ? "Incoming call · you're connected" : "Live call · you're connected"}
               </h3>
+              {pop.source === "COLD" && (
+                <span className="rounded-full bg-pending/15 px-2 py-0.5 text-[11px] font-bold text-pending"
+                  title="From an uploaded list — they never texted us. Introduce yourself.">
+                  🧊 {pop.call?.direction === "inbound" ? "Cold lead calling back" : "Cold call · never texted"}
+                </span>
+              )}
               {pop.list_name && (
                 <span
                   className="ml-auto max-w-[45%] truncate rounded-full bg-accent/12 px-2 py-0.5 text-[11px] font-semibold text-accent"

@@ -35,7 +35,7 @@ http://127.0.0.1:5500/login.html (admin@local.test / Admin123!, agent@local.test
 | Auto Dialer `/sms/#/dialer` | same as SMS Manager |
 | HealthSherpa Auth `/sms/#/healthsherpa` | everyone signed in (server scopes rows) |
 | └ its Text campaigns tab | super_admin, admin (tenant_admin/admin) and head manage; managers + the campaign's HealthSherpa agent can view |
-| Text campaigns, Expenses | super_admin (+ dev) |
+| Text campaigns, Expenses, Cold Calling `/sms/#/cold` | super_admin (+ dev) |
 
 Sidebar links come from THREE places — change all that apply: static `.html`
 pages, `prefs-extras.js` / `services/error-boundary.js` (injected links), and
@@ -55,6 +55,11 @@ pages, `prefs-extras.js` / `services/error-boundary.js` (injected links), and
   fresh login: `lib/workMode.ts` `freshStart()` takes an agent still online from an
   earlier session offline before any popup can show (not if mid-lead / on a call);
   the choice is kept in `sessionStorage` for that tab.
+- Phone choices (`sms_queue_agents.voice_mode`): **Auto dialer** `yes`, **Cold calls** `cold`,
+  **Both calls** `both` (2026-11-23, PDF rule 16) — takes both kinds; `service.takes()` /
+  `_ready_agents` give each call to its own-only agents first, so "both" agents stay free for
+  texting calls; texting callers / YES answers are first in `queue_order`, and a texting
+  caller waiting while any "both" agent is on the line pauses cold dialing.
 - **Dial** button opens the manual dial drawer (call any number from the browser).
 
 ## SMS Manager (super_admin)
@@ -83,17 +88,63 @@ pages, `prefs-extras.js` / `services/error-boundary.js` (injected links), and
   leftover local READY_TO_CALL test leads make them check the wrong lead.
 - **Replies** (`service.on_inbound_sms`, `replies.classify`): YES / positive →
   dial list (`READY_TO_CALL`) if the dialer is on, else the regular pool as HOT.
-  STOP / not interested / abusive / wrong number → Do-Not-Call. A reply to a
+  STOP / not interested / abusive / wrong number / **any link** (`replies.has_link`,
+  2026-11-24; emails aren't links) → Do-Not-Call. A reply to a
   **HealthSherpa** text campaign is taken out first and never reaches this logic
   (see below).
 - **Calling:** only a live person is connected to a free agent who is "Ready for
   calls"; voicemail is dropped and retried. 8 am–8 pm client time, ≤3 tries / 24 h.
+- **Remove campaign** (drawer, Done/Stopped): a sent campaign is only hidden
+  (`text_campaigns.deleted_at`, migration 080) — texts kept for late replies + today's count.
+- **Stop** on a "Waiting to call" row (`POST /voice/dialer/waiting/{id}/stop`, `block` =
+  + Do-Not-Call): lead closed NOT_INTERESTED, a ringing call hung up; refused once connected.
 - Also on this page: live calls + **Listen / whisper**, Called list with
   recordings, Opted-out list, Inbox (all texts + calls per phone), Client owners
   and inbound-call rules (owner first, hold queue, callback), dialing rules.
 - Never run the synchronous dialer DB code directly in an `async` route — use the
   threadpool (`_run`). Doing that once froze the whole app.
 - Without Telnyx keys (non-production) a simulator plays the carrier for testing.
+
+## Cold Calling (super_admin) — `app/cold_dialer/`, page `/sms/#/cold`
+
+Manager's "Dialer Logic" PDF (2026-11-22). Lists we NEVER texted, uploaded as CSV and
+dialed by the portal. **Separate from the YES Auto Dialer** (own tables `cold_lists`,
+`cold_leads`, `cold_dialer_settings`, migration 077); calls are `voice_call_attempts`
+rows with `cold_lead_id` (outbound = our dial, inbound = they rang us back), so
+recordings, listen-in and the agent screen pop are shared. Agents take them in Lead
+Manager in Auto dialer mode. Rules live as pure functions in `schedule.py`.
+- **Pacing** (`engine.py`, runs after the YES dialer in `service.tick` — YES first):
+  agents taking calls (free or busy) × lines per agent, capped by "Most lines at once" (default 3, migration 079; never over 5); eased off at 2% / 1 line
+  per agent at 3% abandoned (per list, 30 days, our dials only). Queue = everyone on
+  hold: 1 waiting → 1 line, 2 → none and ringing cold lines hung up (that dial is given
+  back); anyone who rang US waiting → no dialing. A 3rd answer in a race hears a short
+  sorry (abandoned).
+- **Per person:** 3 dials in a row (3 s apart, same caller ID) = one attempt, once a
+  day, each day an hour of THEIR day not tried before; 9 am–8 pm client time (all
+  zones of the state) → **11 hourly slots**, not 12 (8 pm can't be dialed) → recycle
+  queue (page: "Dial all again"). Voicemail (AMD always on) = hang up, next dial.
+- **Caller ID** (`engine.caller_id_for`, Stan 2026-11-24): a number from the client's state
+  (any if we have none there), least-used today; the SAME number for days 1-2 (6 dials),
+  a different one on day 3, kept day 4, switch day 5… (`schedule.keep_number`). A
+  call-back uses the number they last heard.
+- **Number protection + laws** (spam-flag research, 2026-11-24, migration 081): each caller ID has a
+  daily cap (`number_daily_cap`, default 50, counts every dialer) with warm-up (new number 20/day →
+  full cap over 14 days) and can be rested (`engine.NumberBook`, `POST /cold/numbers/rest`); a
+  rejected/busy call ends the day's attempt (no 3 s redial); `dials_per_day` 2 or 3; FL/OK leads get
+  ≤3 dials per rolling 24 h incl. callbacks (`schedule.wait_for_24h_limit`); a list dials only within
+  31 days of its national DNC check (`cold_lists.dnc_checked_on`, `POST /cold/lists/{id}/dnc-check`);
+  Medicare rows are skipped on upload (`lists.is_medicare`). "Our numbers" panel = calls/cap +
+  2-day vs 2-week answer rate (`schedule.looks_flagged`).
+- **Answer** (`calls.py`): free agent → bridged; else the PDF's hold message within 2 s
+  + music + press 9 opt-out. Someone we called ringing back hears rule-12 wording.
+  Queue order (`inbound.queue_order`): texting callers, then cold callbacks, then dialer
+  answers. **5 min on hold** → status AUTOMATION (out of the queue) + keypad call-back
+  offer (1 hour / 2 later today / 3 tomorrow am / 4 tomorrow pm); a key press = their
+  authorization (`callback_choice`, `callback_consent_at`); CALLBACK leads are dialed
+  before new sets. Abandoned = a person answered and never reached an agent.
+- Agent marks Voicemail on a cold call → back into its plan (`requeue_voicemail`).
+- Tests: `tests/unit/test_cold_dialer.py` (local Postgres, rolled back). Simulator works
+  (start the API with blank TELNYX_* vars).
 
 ## HealthSherpa authorizations — `app/hs_auth/`, `apps/hs-extension/`
 

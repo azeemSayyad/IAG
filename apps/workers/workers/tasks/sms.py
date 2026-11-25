@@ -430,6 +430,11 @@ def voice_dialer_tick(self) -> Dict:
             str(r[0]) for r in db.query(VoiceDialerSettings.tenant_id)
             .filter(VoiceDialerSettings.enabled.is_(True)).all()
         ]
+        # Cold calling (app/cold_dialer) rides the same heartbeat: voice.tick
+        # runs it after the YES dialer.
+        from app.cold_dialer import engine as cold
+
+        tenant_ids += [t for t in cold.enabled_tenants(db) if t not in tenant_ids]
         started = 0
         for tid in tenant_ids:
             events = voice.tick(db, tid)

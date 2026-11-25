@@ -31,6 +31,7 @@ from __future__ import annotations
 import logging
 import re
 import time
+import uuid
 from datetime import datetime, timedelta, timezone
 from urllib.parse import urlencode
 
@@ -557,10 +558,27 @@ def _tick_later(tenant_id: str, seconds: int) -> None:
 
 # ---- Pacing / dialing ----------------------------------------------------------
 
-def _ready_agents(db: Session, tenant_id) -> list[SmsQueueAgent]:
+VOICE_MODES = ("yes", "cold", "both")
+
+
+def takes(agent_mode: str | None, wanted: str | None) -> bool:
+    """Does an agent who chose `agent_mode` in Lead Manager take `wanted` calls?
+    "both" (Both calls) takes YES-reply AND cold calls."""
+    m = agent_mode or "yes"
+    return wanted is None or m == wanted or m == "both"
+
+
+def _ready_agents(db: Session, tenant_id, mode: str | None = None) -> list[SmsQueueAgent]:
     """AVAILABLE, holding nothing, Ready for calls with the headset line open —
-    longest-idle first."""
-    return [a for a in qs._available_agents(db, tenant_id) if a.voice_leg_uuid and a.voice_ready]
+    longest-idle first. mode: only agents who take "yes" (Auto dialer) or
+    "cold" (Cold calls) calls — "both" agents take either; None = anyone.
+    With a mode, agents who chose ONLY that kind come first, so a "both" agent
+    stays free for texting calls as long as possible (Dialer Logic rule 16)."""
+    agents = [a for a in qs._available_agents(db, tenant_id)
+              if a.voice_leg_uuid and a.voice_ready and takes(a.voice_mode, mode)]
+    if mode is not None:
+        agents.sort(key=lambda a: (a.voice_mode or "yes") == "both")   # stable: longest-idle kept within each
+    return agents
 
 
 def _in_flight(db: Session, tenant_id) -> list[VoiceCallAttempt]:
@@ -570,6 +588,7 @@ def _in_flight(db: Session, tenant_id) -> list[VoiceCallAttempt]:
             VoiceCallAttempt.tenant_id == tenant_id,
             VoiceCallAttempt.direction == "outbound",
             VoiceCallAttempt.status.in_(IN_FLIGHT),
+            VoiceCallAttempt.cold_lead_id.is_(None),  # cold calls pace themselves (app/cold_dialer)
         )
         .all()
     )
@@ -760,13 +779,17 @@ def tick(db: Session, tenant_id) -> list[dict]:
     if not _tick_lock(tenant_id):
         return []
     try:
-        return _tick(db, tenant_id)
+        events = _tick(db, tenant_id)
     except Exception:
         db.rollback()
         logger.exception("voice dialer tick failed for tenant %s", tenant_id)
-        return []
+        events = []
     finally:
         _tick_unlock(tenant_id)
+    # Cold calling runs AFTER the YES dialer, so YES-replies get agents first.
+    from app.cold_dialer import engine as cold
+
+    return events + cold.tick(db, tenant_id)
 
 
 def _tick(db: Session, tenant_id) -> list[dict]:
@@ -819,7 +842,7 @@ def _tick(db: Session, tenant_id) -> list[dict]:
         return events  # nobody new is dialed while a caller waits on hold
     # One call per free agent on the line — never more calls than agents to take
     # them — and never more than the calls-per-second limit in one go.
-    capacity = min(len(_ready_agents(db, tenant_id)) - len(flying), MAX_CALLS_PER_TICK)
+    capacity = min(len(_ready_agents(db, tenant_id, "yes")) - len(flying), MAX_CALLS_PER_TICK)
     if capacity <= 0:
         due = sum(
             1 for l in candidates
@@ -827,7 +850,7 @@ def _tick(db: Session, tenant_id) -> list[dict]:
         )
         if due:
             events += _reclaim_offers(db, tenant_id)
-            capacity = min(len(_ready_agents(db, tenant_id)) - len(flying), MAX_CALLS_PER_TICK)
+            capacity = min(len(_ready_agents(db, tenant_id, "yes")) - len(flying), MAX_CALLS_PER_TICK)
     if capacity <= 0 or not _cps_slot(tenant_id):
         db.commit()
         return events
@@ -958,6 +981,7 @@ def _housekeeping(db: Session, tenant_id, s: VoiceDialerSettings) -> list[dict]:
             VoiceCallAttempt.tenant_id == tenant_id,
             VoiceCallAttempt.status == "ANSWERED",
             VoiceCallAttempt.answered_at < now - timedelta(seconds=DETECT_GRACE_SECONDS),
+            VoiceCallAttempt.cold_lead_id.is_(None),
         )
         .all()
     ):
@@ -970,6 +994,7 @@ def _housekeeping(db: Session, tenant_id, s: VoiceDialerSettings) -> list[dict]:
             VoiceCallAttempt.tenant_id == tenant_id,
             VoiceCallAttempt.status.in_(("DIALING", "RINGING")),
             VoiceCallAttempt.created_at < cutoff,
+            VoiceCallAttempt.cold_lead_id.is_(None),
         )
         .all()
     ):
@@ -1209,10 +1234,10 @@ def end_call_for_lead(db: Session, lead_id, disposition: str | None = None) -> N
 
 
 def _claim_agent(db: Session, tenant_id, lead: SmsLead, prefer_user_id=None,
-                 only_user_id=None) -> SmsQueueAgent | None:
+                 only_user_id=None, mode: str | None = None) -> SmsQueueAgent | None:
     """Longest-idle free agent on the line — the client's own agent first
     (prefer), or ONLY them (only: a caller holding for their agent)."""
-    agents = _ready_agents(db, tenant_id)
+    agents = _ready_agents(db, tenant_id, mode)
     if only_user_id:
         agents = [a for a in agents if str(a.user_id) == str(only_user_id)]
     elif prefer_user_id:
@@ -1270,7 +1295,8 @@ def connect_human(db: Session, att: VoiceCallAttempt, early: bool = False,
 
     from app.voice_dialer import inbound
 
-    agent = _claim_agent(db, tenant_id, lead, prefer_user_id=inbound.owner_for(db, tenant_id, att.phone_number))
+    agent = _claim_agent(db, tenant_id, lead, prefer_user_id=inbound.owner_for(db, tenant_id, att.phone_number),
+                         mode="yes")
     if agent is None:
         att.status = "ABANDONED"
         db.commit()
@@ -1599,7 +1625,7 @@ def on_agent_line_ended(db: Session, leg_uuid: str) -> list[dict]:
     return events
 
 
-def set_ready(db: Session, tenant_id, user_id: str, on: bool) -> list[dict]:
+def set_ready(db: Session, tenant_id, user_id: str, on: bool, mode: str | None = None) -> list[dict]:
     """The agent's "Taking calls" switch — phones only, no pool leads.
 
     On: works from Offline too (it puts them online — no Join queue first),
@@ -1609,6 +1635,8 @@ def set_ready(db: Session, tenant_id, user_id: str, on: bool) -> list[dict]:
     regular pool, so the next pool lead is offered straight away."""
     agent = qs._get_or_create_agent(db, tenant_id, user_id)
     agent.voice_ready = bool(on)
+    if mode in VOICE_MODES:
+        agent.voice_mode = mode
     events: list[dict] = []
     if on:
         if agent.status == "OFFLINE":
@@ -1835,6 +1863,9 @@ def recording_audio(db: Session, tenant_id, attempt_id) -> tuple[str, bytes | st
 
 def agent_state(db: Session, tenant_id, user_id: str) -> dict:
     s = get_settings(db, tenant_id)
+    from app.cold_dialer import engine as cold
+
+    cold_on = bool(cold.get_settings(db, tenant_id).enabled)
     agent = (
         db.query(SmsQueueAgent)
         .filter(SmsQueueAgent.tenant_id == tenant_id, SmsQueueAgent.user_id == user_id)
@@ -1857,12 +1888,14 @@ def agent_state(db: Session, tenant_id, user_id: str) -> dict:
             call = lead_card(db, lead, att)
     return {
         "enabled": bool(s.enabled),
+        "cold_enabled": cold_on,
         "available": telnyx.available(),
         "configured": telnyx.configured(),
         "simulate": telnyx.simulating(),
         "agent": {
             "status": agent.status if agent else "OFFLINE",
             "ready": bool(agent and agent.voice_ready),
+            "mode": (agent.voice_mode or "yes") if agent else "yes",
             "line": bool(agent and agent.voice_leg_uuid),
             "line_at": agent.voice_line_at.isoformat() if agent and agent.voice_line_at else None,
         },
@@ -1962,7 +1995,7 @@ def overview(db: Session, tenant_id, period: str = "today", date_from: str | Non
         "sim_mode": _sim_mode(tenant_id),
         "sim_ignore_hours": _sim_ignore_hours(tenant_id),
         "fleet_size": len(fleet_numbers()),
-        "ready_agents": len(_ready_agents(db, tenant_id)),
+        "ready_agents": len(_ready_agents(db, tenant_id, "yes")),
         "agents_with_line": int(agents_with_line),
         "in_flight": len(_in_flight(db, tenant_id)),
         "period": {"key": period, "from": p_start.isoformat() if p_start else None,
@@ -2104,6 +2137,7 @@ def _agents_board(db: Session, tenant_id) -> list[dict]:
             "name": f"{u.first_name or ''} {u.last_name or ''}".strip() or u.email,
             "state": state,
             "line": bool(agent.voice_leg_uuid),
+            "mode": agent.voice_mode or "yes",   # which calls they chose: YES-reply, cold or both
             "since": (agent.voice_line_at or agent.updated_at).isoformat() if (agent.voice_line_at or agent.updated_at) else None,
             "call": {
                 "customer_name": names.get(call.sms_lead_id),
@@ -2161,6 +2195,10 @@ def dialer_reserves_agents(db: Session, tenant_id) -> bool:
 def requeue_voicemail(db: Session, lead: SmsLead) -> bool:
     """Agent marked an auto-dialed call 'Voicemail' (detection let one through):
     back on the dial list instead of closed. Returns True if requeued."""
+    if lead.source == "COLD":
+        from app.cold_dialer import calls as cold_calls
+
+        return cold_calls.requeue_voicemail(db, lead)
     if not lead.yes_at:
         return False
     s = get_settings(db, str(lead.tenant_id))
@@ -2171,3 +2209,36 @@ def requeue_voicemail(db: Session, lead: SmsLead) -> bool:
     lead.accepted_at = None
     _requeue(db, lead, s)
     return True
+
+
+def stop_calling(db: Session, tenant_id, lead_id, block: bool = False) -> list[dict]:
+    """A manager takes one client off the "Waiting to call" list by hand (owner,
+    2026-11-24: a reply that should never have been dialed). The lead is closed
+    (NOT_INTERESTED) and never auto-dialed again; a call still ringing is hung up.
+    `block` also puts the number on Do-Not-Call (no texts, no calls).
+    Raises ValueError(msg) when it can't be done."""
+    try:
+        lid = uuid.UUID(str(lead_id))
+    except (ValueError, TypeError):
+        raise ValueError("not_found")
+    lead = db.query(SmsLead).filter(SmsLead.id == lid, SmsLead.tenant_id == tenant_id).first()
+    if lead is None:
+        raise ValueError("not_found")
+    if lead.status not in ("READY_TO_CALL", "DIALING"):
+        raise ValueError("This client is not waiting to be called any more")
+    if lead.status == "DIALING":
+        live = _live_attempt_for_lead(db, lead.id)
+        if live is not None and live.status == "CONNECTED":
+            raise ValueError("Already talking to an agent — the agent sets the result")
+        if live is not None:
+            _hangup_after_commit(db, [live.call_uuid])
+    now = _now()
+    lead.status = "DISPOSITIONED"
+    lead.disposition = "NOT_INTERESTED"
+    lead.dispositioned_at = now
+    lead.next_dial_at = None
+    lead.assigned_agent_id = None
+    if block:
+        qs.add_to_dnc(db, tenant_id, lead.phone_number, "MANUAL")
+    db.commit()
+    return [_evt("tenant", tenant_id, "voice:dialer_updated", {"reason": "stopped_by_manager"})]

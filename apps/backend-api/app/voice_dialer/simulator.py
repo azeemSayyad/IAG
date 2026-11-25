@@ -140,13 +140,13 @@ def play(db: Session, att: VoiceCallAttempt, result: str) -> list[dict]:
 
     if result == "human":
         ev("ringing")
-        webhooks.answer(db, _leg(att), {**params, "leg": "customer"})
+        webhooks.answer(db, _leg(att), {**params, "leg": "cold" if att.cold_lead_id else "customer"})
         ev("answered", start_time=_iso())
         # Advanced machine detection verdict.
         ev("human", call_uuid=att.call_uuid)
     elif result == "machine":
         ev("ringing")
-        webhooks.answer(db, _leg(att), {**params, "leg": "customer"})
+        webhooks.answer(db, _leg(att), {**params, "leg": "cold" if att.cold_lead_id else "customer"})
         ev("answered", start_time=_iso())
         ev("machine", call_uuid=att.call_uuid, sub_state="beep_start")
         ev("completed", duration="9", start_time=_iso(), end_time=_iso())

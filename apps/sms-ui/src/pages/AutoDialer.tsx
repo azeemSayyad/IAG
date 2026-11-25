@@ -73,6 +73,7 @@ type AgentRow = {
   name: string;
   state: "on_call" | "waiting" | "busy" | "no_line" | "pool_only" | "break";
   line: boolean;
+  mode?: "yes" | "cold" | "both"; // which calls they chose in Lead Manager
   since: string | null;
   call: { customer_name: string | null; phone_number: string; connected_at: string | null } | null;
 };
@@ -952,6 +953,9 @@ export default function AutoDialer() {
   const [saved, setSaved] = useState(false);
   const [tab, setTab] = useState<Tab>("all");
   const [view, setView] = useState<"waiting" | "history">("waiting");
+  // "Stop calling" on one Waiting-to-call row: the row being confirmed + its message.
+  const [stopId, setStopId] = useState<string | null>(null);
+  const [stopMsg, setStopMsg] = useState<{ text: string; ok: boolean } | null>(null);
   const [hist, setHist] = useState<"all" | "talked" | "sales" | "missed">("all");
   // One period for the whole page: the stats card and the Called list.
   const [period, setPeriod] = useState<Period>("today");
@@ -972,6 +976,20 @@ export default function AutoDialer() {
   const callsRef = useRef<Attempt[]>([]);
   const listRef = useRef<HTMLDivElement | null>(null);
   const endRef = useRef<HTMLDivElement | null>(null);
+
+  const stopCalling = async (r: ReadyLead, block: boolean) => {
+    setBusy(true);
+    try {
+      await api(`/voice/dialer/waiting/${r.id}/stop`, { method: "POST", body: JSON.stringify({ block }) });
+      setStopMsg({ text: `${r.customer_name || formatPhone(r.phone_number)} won't be called${block ? " — added to Do-Not-Call" : ""}.`, ok: true });
+      setStopId(null);
+      await load();
+    } catch (e) {
+      setStopMsg({ text: e instanceof Error ? e.message : String(e), ok: false });
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const load = useCallback(async () => {
     try {
@@ -1273,7 +1291,17 @@ export default function AutoDialer() {
                 return (
                   <li key={a.user_id} className="flex items-center gap-3 py-2.5">
                     <span className={`h-2.5 w-2.5 flex-shrink-0 rounded-full ${st.dot} ${a.state === "on_call" ? "animate-pulse" : ""}`} />
-                    <span className="min-w-0 flex-1 truncate text-sm font-semibold text-ink">{a.name}</span>
+                    <span className="min-w-0 flex-1 truncate text-sm font-semibold text-ink">
+                      {a.name}
+                      {a.mode === "cold" && a.state !== "pool_only" && (
+                        <span className="ml-2 rounded-full bg-pending/12 px-2 py-0.5 text-[11px] font-semibold text-pending"
+                          title="Chose Cold calls in Lead Manager — gets no YES-reply calls">Cold calls</span>
+                      )}
+                      {a.mode === "both" && a.state !== "pool_only" && (
+                        <span className="ml-2 rounded-full bg-success/12 px-2 py-0.5 text-[11px] font-semibold text-success"
+                          title="Chose Both calls in Lead Manager — gets YES-reply calls first, cold calls too">Both calls</span>
+                      )}
+                    </span>
                     {a.call ? (
                       <span className="truncate text-sm text-success">
                         with {a.call.customer_name || formatPhone(a.call.phone_number)}
@@ -1423,6 +1451,11 @@ export default function AutoDialer() {
             </button>
           ))}
         </div>
+        {stopMsg && (
+          <div className={`mb-3 rounded-lg px-3 py-2 text-sm font-medium ${stopMsg.ok ? "bg-success/12 text-success" : "bg-danger/10 text-danger"}`}>
+            {stopMsg.text}
+          </div>
+        )}
         {shownReady.length === 0 ? (
           <Empty>Nobody here.</Empty>
         ) : (
@@ -1437,6 +1470,7 @@ export default function AutoDialer() {
                   <th className="py-2 pr-3 font-semibold">Replied</th>
                   <th className="py-2 pr-3 text-right font-semibold">Tries</th>
                   <th className="py-2 text-right font-semibold">Next call</th>
+                  {canEdit && <th className="w-px py-2 pl-3" />}
                 </tr>
               </thead>
               <tbody className="divide-y divide-hairline-soft">
@@ -1459,6 +1493,25 @@ export default function AutoDialer() {
                         <span className="rounded-full bg-success/12 px-2 py-0.5 text-xs font-semibold text-success">Next free agent</span>
                       )}
                     </td>
+                    {canEdit && (
+                      <td className="whitespace-nowrap py-2.5 pl-3 text-right">
+                        {stopId === r.id ? (
+                          <span className="inline-flex items-center gap-1">
+                            <button onClick={() => stopCalling(r, false)} disabled={busy}
+                              title="Take them off this list — they won't be auto-dialed"
+                              className="rounded-lg bg-black/5 px-2 py-1 text-xs font-semibold text-ink hover:bg-black/10">Don't call</button>
+                            <button onClick={() => stopCalling(r, true)} disabled={busy}
+                              title="Also add the number to Do-Not-Call — no more texts or calls"
+                              className="rounded-lg bg-danger px-2 py-1 text-xs font-semibold text-white">+ Do-Not-Call</button>
+                            <button onClick={() => setStopId(null)} className="px-1 text-xs text-ink-faint hover:text-ink">Cancel</button>
+                          </span>
+                        ) : (
+                          <button onClick={() => { setStopId(r.id); setStopMsg(null); }}
+                            title="Stop this call"
+                            className="rounded-lg px-2 py-1 text-xs font-semibold text-danger hover:bg-danger/10">Stop</button>
+                        )}
+                      </td>
+                    )}
                   </tr>
                 ))}
               </tbody>

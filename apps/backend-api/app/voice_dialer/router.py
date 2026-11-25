@@ -168,6 +168,13 @@ async def telnyx_hold(request: Request, db: Session = Depends(get_db)):
     return _texml(script)
 
 
+@router.api_route("/voice/telnyx/cold-callback", methods=["GET", "POST"])
+async def telnyx_cold_callback(request: Request, db: Session = Depends(get_db)):
+    """Cold calling, rule 7: the keypad call-back choice after 5 min on hold."""
+    data = telnyx.normalize(await _telnyx_trusted(request))
+    return _texml(await _run(webhooks.cold_callback, db, data, dict(request.query_params)))
+
+
 @router.get("/voice/telnyx/hold-music.wav")
 def telnyx_hold_music():
     """Hold music Telnyx streams to callers in the queue (public audio)."""
@@ -259,12 +266,14 @@ async def dialer_line(
 @router.post("/voice/dialer/ready")
 async def dialer_ready(
     on: bool = Body(..., embed=True),
+    mode: str | None = Body(None, embed=True),
     db: Session = Depends(get_db),
     tenant_id: str = Depends(get_tenant_id),
     user: User = Depends(get_current_active_user),
 ):
     """Agent's "Ready for calls" switch (separate from Join queue)."""
-    await _flush(await _run(service.set_ready, db, tenant_id, str(user.id), on))
+    await _flush(await _run(service.set_ready, db, tenant_id, str(user.id), on,
+                            mode if mode in ("yes", "cold", "both") else None))
     return await _run(service.agent_state, db, tenant_id, str(user.id))
 
 
@@ -305,6 +314,26 @@ def dialer_calls(
 ):
     """Called list, paged for load-on-scroll."""
     return service.call_history(db, tenant_id, kind, before, limit, period, date_from, date_to)
+
+
+@router.post("/voice/dialer/waiting/{lead_id}/stop")
+async def dialer_stop_calling(
+    lead_id: str,
+    block: bool = Body(False, embed=True),
+    db: Session = Depends(get_db),
+    tenant_id: str = Depends(get_tenant_id),
+    user: User = Depends(_require_admin),
+):
+    """Take one client off "Waiting to call" by hand; `block` = also Do-Not-Call."""
+    try:
+        events = await _run(service.stop_calling, db, tenant_id, lead_id, block)
+    except ValueError as exc:
+        msg = str(exc)
+        raise HTTPException(status_code=404 if msg == "not_found" else 409,
+                            detail="Client not found" if msg == "not_found" else msg)
+    _audit(tenant_id, user, "dialer_stop_calling", {"lead_id": lead_id, "block": block}, "sms_lead")
+    await _flush(events)
+    return {"ok": True}
 
 
 @router.put("/voice/dialer/settings")

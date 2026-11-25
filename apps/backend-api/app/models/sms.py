@@ -160,6 +160,9 @@ class SmsQueueAgent(Base):
     # "Ready for calls" — the agent's own switch in Lead Manager, separate from
     # Join queue. Off = regular pool only, no line open (no carrier minutes).
     voice_ready = Column(Boolean, nullable=False, default=False, server_default="false")
+    # Which calls a voice_ready agent takes (migration 078): "yes" = YES-reply /
+    # texting calls (auto dialer), "cold" = cold-calling lists (app/cold_dialer).
+    voice_mode = Column(String(10), nullable=False, default="yes", server_default="yes")
 
     created_at = Column(DateTime(timezone=True), nullable=False, default=_now)
     updated_at = Column(DateTime(timezone=True), nullable=False, default=_now, onupdate=_now)
@@ -327,6 +330,11 @@ class VoiceCallAttempt(Base):
     # Inbound caller on hold (status HOLDING) waiting for their own agent;
     # NULL = waiting for whoever is free first.
     hold_for_user_id = Column(UUID(as_uuid=True), nullable=True)
+    # Cold calling (app/cold_dialer, migration 077): the cold lead this call
+    # dialed (NULL = YES dialer / inbound), and whether the person waited in
+    # the queue because no agent was free when they answered.
+    cold_lead_id = Column(UUID(as_uuid=True), ForeignKey("cold_leads.id", ondelete="SET NULL"), nullable=True)
+    cold_waited = Column(Boolean, nullable=True)
 
     created_at = Column(DateTime(timezone=True), nullable=False, default=_now)
     answered_at = Column(DateTime(timezone=True), nullable=True)
@@ -340,6 +348,7 @@ class VoiceCallAttempt(Base):
         Index("idx_voice_attempts_phone", "tenant_id", "phone_number", "created_at"),
         Index("idx_voice_attempts_call_uuid", "call_uuid"),
         Index("idx_voice_attempts_lead", "sms_lead_id"),
+        Index("idx_voice_attempts_cold", "cold_lead_id"),
     )
 
 
@@ -404,6 +413,9 @@ class TextCampaign(Base):
     created_at = Column(DateTime(timezone=True), nullable=False, default=_now)
     started_at = Column(DateTime(timezone=True), nullable=True)
     finished_at = Column(DateTime(timezone=True), nullable=True)
+    # Removed from the page (migration 080). A sent campaign is only hidden — its
+    # texts stay so late replies still match and today's send count stays right.
+    deleted_at = Column(DateTime(timezone=True), nullable=True)
 
     __table_args__ = (Index("idx_text_campaigns_tenant_created", "tenant_id", "created_at"),)
 

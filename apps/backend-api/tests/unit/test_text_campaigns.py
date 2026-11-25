@@ -116,3 +116,36 @@ def test_campaign_texts_are_paced_safely():
     from app.core.config import settings
 
     assert settings.TEXT_DAILY_CAP <= 2000
+
+
+class _DeleteDb:
+    def __init__(self):
+        self.deleted, self.commits, self.cancelled = [], 0, False
+
+    def query(self, *a):
+        db = self
+
+        class Q:
+            def filter(self, *a, **k): return self
+            def update(self, *a, **k): db.cancelled = True
+
+        return Q()
+
+    def delete(self, obj): self.deleted.append(obj)
+    def commit(self): self.commits += 1
+
+
+def test_draft_campaign_is_deleted():
+    db, c = _DeleteDb(), SimpleNamespace(id="c1", status="DRAFT", deleted_at=None)
+    campaigns.delete(db, c)
+    assert db.deleted == [c]
+
+
+@pytest.mark.parametrize("status", ["COMPLETED", "STOPPED", "RUNNING", "PAUSED"])
+def test_sent_campaign_is_hidden_not_deleted(status):
+    # Its texts must stay: late replies still match and today's count stays right.
+    db = _DeleteDb()
+    c = SimpleNamespace(id="c1", status=status, deleted_at=None, finished_at=None)
+    campaigns.delete(db, c)
+    assert db.deleted == [] and c.deleted_at is not None
+    assert c.status in ("COMPLETED", "STOPPED")

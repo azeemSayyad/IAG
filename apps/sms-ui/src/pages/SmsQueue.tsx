@@ -4,9 +4,9 @@ import { api } from "../lib/api";
 import { isAdmin } from "../lib/auth";
 import { formatPhone } from "../lib/phone";
 import { getSocket } from "../lib/socket";
-import { freshStart, getWorkMode, setWorkMode, type WorkMode } from "../lib/workMode";
+import { freshStart, getWorkMode, modeFromServer, setWorkMode, voiceModeFor, type VoiceMode, type WorkMode } from "../lib/workMode";
 import { DialButton } from "../components/DialDrawer";
-import { DetailGrid, SourceBadge, isPoolLead, type DetailField } from "../components/LeadDetails";
+import { DetailGrid, SourceBadge, isColdLead, isPoolLead, type DetailField } from "../components/LeadDetails";
 import {
   initSound,
   inboundTick,
@@ -319,7 +319,7 @@ export default function SmsQueue() {
     if ((status.status ?? "OFFLINE") !== "OFFLINE") return;
     const m = getWorkMode(); // back in the system they chose; none chosen yet → the chooser asks
     if (m === "sms") join();
-    else if (m === "dialer") setReady(true);
+    else if (m) setReady(true, voiceModeFor(m) ?? undefined);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [status, searchParams]);
   const toggleMute = () => {
@@ -411,13 +411,14 @@ export default function SmsQueue() {
   // "Taking calls" — the auto dialer's switch. On = phones only: live callers
   // are put straight through and NO pool leads are offered (it also works from
   // Offline — no Join queue first). Off = the regular pool, no headset line.
-  const [dialer, setDialer] = useState<{ enabled: boolean; available: boolean; agent: { ready: boolean } } | null>(null);
+  type DialerState = { enabled: boolean; cold_enabled?: boolean; available: boolean; agent: { ready: boolean; mode?: VoiceMode } };
+  const [dialer, setDialer] = useState<DialerState | null>(null);
   const [readyBusy, setReadyBusy] = useState(false);
   useEffect(() => {
     if (admin) return;
     let alive = true;
     const load = () =>
-      api<{ enabled: boolean; available: boolean; agent: { ready: boolean } }>("/voice/dialer/state")
+      api<DialerState>("/voice/dialer/state")
         .then((d) => alive && setDialer(d))
         .catch(() => {});
     load();
@@ -435,13 +436,31 @@ export default function SmsQueue() {
     : !dialer.available
       ? "The auto dialer isn't set up yet."
       : "The auto dialer is turned off right now — your manager turns it on.";
-  async function setReady(on: boolean) {
+  // Cold calls: same phone line, its own switch on the Cold Calling page.
+  const coldUsable = !!dialer && !!dialer.cold_enabled && dialer.available;
+  const coldOffReason = !dialer
+    ? "Checking cold calling…"
+    : !dialer.available
+      ? "Calling isn't set up yet."
+      : "Cold calling is turned off right now — your manager turns it on.";
+  // Both calls: needs both systems on (with one off, pick the one that's on).
+  const bothUsable = dialerUsable && coldUsable;
+  const bothOffReason = !dialer
+    ? "Checking…"
+    : !dialer.available
+      ? "Calling isn't set up yet."
+      : !dialerUsable && !coldUsable
+        ? "The auto dialer and cold calling are both off right now."
+        : !dialerUsable
+          ? "The auto dialer is off right now — pick Cold calls instead."
+          : "Cold calling is off right now — pick Auto dialer instead.";
+  async function setReady(on: boolean, voiceMode?: VoiceMode) {
     setReadyBusy(true);
     unlockSound();
     try {
-      const d = await api<{ enabled: boolean; available: boolean; agent: { ready: boolean } }>(
+      const d = await api<DialerState>(
         "/voice/dialer/ready",
-        { method: "POST", body: JSON.stringify({ on }) },
+        { method: "POST", body: JSON.stringify(voiceMode ? { on, mode: voiceMode } : { on }) },
       );
       setDialer(d);
       window.dispatchEvent(new Event("voice:ready"));
@@ -455,11 +474,21 @@ export default function SmsQueue() {
   // Pick (from Offline) or switch (while online) the ONE system this agent works.
   async function chooseMode(m: WorkMode) {
     setWorkMode(m);
-    if (m === "dialer") return setReady(true);
+    const vm = voiceModeFor(m);
+    if (vm) return setReady(true, vm);
     if (st === "OFFLINE") return join();
     return setReady(false); // dialer → SMS leads: line closes, the pool offers a lead now
   }
-  const mode: WorkMode = callsReady ? "dialer" : "sms";
+  const mode: WorkMode = callsReady ? modeFromServer(dialer?.agent.mode) : "sms";
+  const MODE_LABEL: Record<WorkMode, string> = { sms: "SMS leads", dialer: "Auto dialer", cold: "Cold calls", both: "Both calls" };
+  const MODE_ON: Record<WorkMode, string> = {
+    sms: "SMS leads: leads come in the popup — no calls.",
+    dialer: "Auto dialer: calls to people who replied YES to our texts — no SMS lead popups.",
+    cold: "Cold calls: calls to new lists we never texted — no SMS lead popups.",
+    both: "Both calls: Auto dialer AND cold calls on your headset. People who replied YES to our texts always come first.",
+  };
+  const usable: Record<WorkMode, boolean> = { sms: true, dialer: dialerUsable, cold: coldUsable, both: bothUsable };
+  const offReason: Record<WorkMode, string> = { sms: "", dialer: dialerOffReason, cold: coldOffReason, both: bothOffReason };
   const switchLocked = (current && current.status === "IN_PROGRESS") || st === "ON_CALL";
   const modeSwitch = (
     <div
@@ -467,9 +496,9 @@ export default function SmsQueue() {
       aria-label="Work mode"
       className="flex h-9 items-center rounded-lg border border-hairline bg-black/5 p-0.5 text-sm font-semibold"
     >
-      {(["sms", "dialer"] as WorkMode[]).map((m) => {
+      {(["sms", "dialer", "cold", "both"] as WorkMode[]).map((m) => {
         const on = mode === m;
-        const blocked = !on && (switchLocked || (m === "dialer" && !dialerUsable));
+        const blocked = !on && (switchLocked || !usable[m]);
         return (
           <button
             key={m}
@@ -480,24 +509,24 @@ export default function SmsQueue() {
             disabled={blocked || readyBusy || busy}
             title={
               on
-                ? m === "dialer" ? "Auto dialer: live calls only — no SMS lead popups." : "SMS leads: leads come in the popup — no dialer calls."
+                ? MODE_ON[m]
                 : switchLocked
                   ? "Finish your current lead or call first."
-                  : m === "dialer" && !dialerUsable
-                    ? dialerOffReason
-                    : m === "dialer" ? "Switch to Auto dialer (live calls only)" : "Switch to SMS leads (the lead popup)"
+                  : !usable[m]
+                    ? offReason[m]
+                    : `Switch to ${MODE_ON[m]}`
             }
             className={`flex h-full items-center gap-1.5 rounded-md px-3 transition-all disabled:cursor-not-allowed disabled:opacity-50 ${
-              on ? (m === "dialer" ? "ready-on text-white shadow-sm" : "join-btn text-white shadow-sm") : "text-ink-muted hover:text-ink"
+              on ? (m === "sms" ? "join-btn text-white shadow-sm" : "ready-on text-white shadow-sm") : "text-ink-muted hover:text-ink"
             }`}
           >
-            {m === "dialer" && on && (
+            {m !== "sms" && on && (
               <span className="relative flex h-2 w-2">
                 <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-[#fff] opacity-70" />
                 <span className="relative inline-flex h-2 w-2 rounded-full bg-[#fff]" />
               </span>
             )}
-            {m === "dialer" ? "Auto dialer" : "SMS leads"}
+            {MODE_LABEL[m]}
           </button>
         );
       })}
@@ -529,9 +558,17 @@ export default function SmsQueue() {
           </span>
           {!callsReady
             ? "Waiting for the next lead…"
-            : dialer?.enabled
-              ? "Waiting for a live call…"
-              : "Auto dialer is off right now — no calls until a manager turns it on. Switch to SMS leads to work the pool."}
+            : mode === "both"
+              ? dialer?.enabled || dialer?.cold_enabled
+                ? "Waiting for a live call — texting calls first, then cold calls…"
+                : "The auto dialer and cold calling are both off right now — no calls until a manager turns one on."
+            : mode === "cold"
+              ? dialer?.cold_enabled
+                ? "Waiting for a cold call…"
+                : "Cold calling is off right now — no calls until a manager turns it on. Switch to another mode to keep working."
+              : dialer?.enabled
+                ? "Waiting for a live call…"
+                : "Auto dialer is off right now — no calls until a manager turns it on. Switch to SMS leads to work the pool."}
         </div>
       )}
       {/* Control bar — turns amber while on break (matches the reference design) */}
@@ -663,7 +700,7 @@ export default function SmsQueue() {
             <h3 className="text-lg font-semibold text-ink">How are you working today?</h3>
             <p className="mt-1 text-sm text-ink-muted">Pick one. You can switch any time from the top bar.</p>
           </div>
-          <div className="mx-auto mt-5 grid max-w-2xl gap-3 sm:grid-cols-2">
+          <div className="mx-auto mt-5 grid max-w-5xl gap-3 sm:grid-cols-2 lg:grid-cols-4">
             <button
               onClick={() => chooseMode("sms")}
               disabled={busy || readyBusy}
@@ -686,7 +723,52 @@ export default function SmsQueue() {
               </span>
               <span className="text-base font-semibold text-ink">Auto dialer</span>
               <span className="text-sm text-ink-muted">
-                {dialerUsable ? "Live callers are put through to your headset. No lead popups." : dialerOffReason}
+                {dialerUsable ? "People who replied YES to our texts are put through to your headset. No lead popups." : dialerOffReason}
+              </span>
+            </button>
+            <button
+              onClick={() => chooseMode("cold")}
+              disabled={busy || readyBusy || !coldUsable}
+              title={coldUsable ? undefined : coldOffReason}
+              className="group flex flex-col items-start gap-2 rounded-xl border border-hairline bg-white/60 p-5 text-left transition-all hover:-translate-y-0.5 hover:border-accent/40 hover:shadow-md disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:translate-y-0 disabled:hover:shadow-none"
+            >
+              <span className="flex h-10 w-10 items-center justify-center rounded-full bg-pending/12 text-pending">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round" className="h-5 w-5"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.8 19.8 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6A19.8 19.8 0 0 1 2.12 4.18 2 2 0 0 1 4.1 2h3a2 2 0 0 1 2 1.72c.13.96.36 1.9.7 2.81a2 2 0 0 1-.45 2.11L8.1 9.9a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45c.91.34 1.85.57 2.81.7A2 2 0 0 1 22 16.92Z" /><path d="M15 3h6v6M21 3l-6 6" /></svg>
+              </span>
+              <span className="text-base font-semibold text-ink">Cold calls</span>
+              <span className="text-sm text-ink-muted">
+                {coldUsable ? "Calls to new lists we never texted. Live answers are put through to your headset." : coldOffReason}
+              </span>
+            </button>
+            <button
+              onClick={() => chooseMode("both")}
+              disabled={busy || readyBusy || !bothUsable}
+              title={bothUsable ? undefined : bothOffReason}
+              className="group relative flex flex-col items-start gap-2 rounded-xl border border-success/30 bg-white/60 p-5 text-left transition-all hover:-translate-y-0.5 hover:border-success/50 hover:shadow-md disabled:cursor-not-allowed disabled:border-hairline disabled:opacity-50 disabled:hover:translate-y-0 disabled:hover:shadow-none"
+            >
+              {bothUsable && (
+                <span className="absolute right-3 top-3 rounded-full bg-success/12 px-2 py-0.5 text-[11px] font-semibold text-success">
+                  Most calls
+                </span>
+              )}
+              <span className="flex items-center">
+                <span className="flex h-10 w-10 items-center justify-center rounded-full bg-success/12 text-success ring-2 ring-white">
+                  <IconPhone />
+                </span>
+                <span className="-ml-2 flex h-10 w-10 items-center justify-center rounded-full bg-pending/12 text-pending ring-2 ring-white">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round" className="h-5 w-5"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.8 19.8 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6A19.8 19.8 0 0 1 2.12 4.18 2 2 0 0 1 4.1 2h3a2 2 0 0 1 2 1.72c.13.96.36 1.9.7 2.81a2 2 0 0 1-.45 2.11L8.1 9.9a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45c.91.34 1.85.57 2.81.7A2 2 0 0 1 22 16.92Z" /><path d="M15 3h6v6M21 3l-6 6" /></svg>
+                </span>
+              </span>
+              <span className="text-base font-semibold text-ink">Both calls</span>
+              <span className="text-sm text-ink-muted">
+                {bothUsable ? (
+                  <>
+                    Auto dialer <strong className="font-semibold text-ink">and</strong> cold calls on your headset.
+                    <span className="mt-1.5 block text-xs font-medium text-success">✓ People who replied YES to our texts always come to you first.</span>
+                  </>
+                ) : (
+                  bothOffReason
+                )}
               </span>
             </button>
           </div>
@@ -736,7 +818,7 @@ export default function SmsQueue() {
               </div>
               <div className="flex flex-shrink-0 flex-col items-end gap-1.5">
                 <SourceBadge source={current.source} />
-                <span className="text-[11px] text-ink-faint">Call from your phone</span>
+                <span className="text-[11px] text-ink-faint">{isColdLead(current) ? "On your headset" : "Call from your phone"}</span>
               </div>
             </div>
             <div className="flex-1 overflow-y-auto p-4">

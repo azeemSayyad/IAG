@@ -223,7 +223,8 @@ def find(db: Session, tenant_id, campaign_id) -> TextCampaign:
         cid = uuid.UUID(str(campaign_id))
     except (ValueError, TypeError):
         cid = None
-    c = db.query(TextCampaign).filter(TextCampaign.id == cid, TextCampaign.tenant_id == tenant_id).first() if cid else None
+    c = db.query(TextCampaign).filter(TextCampaign.id == cid, TextCampaign.tenant_id == tenant_id,
+                                      TextCampaign.deleted_at.is_(None)).first() if cid else None
     if c is None:
         raise CampaignError("Campaign not found", 404)
     return c
@@ -274,9 +275,15 @@ def stop(db: Session, c: TextCampaign) -> None:
 
 
 def delete(db: Session, c: TextCampaign) -> None:
-    if c.status != "DRAFT":
-        raise CampaignError("Only a campaign that never sent can be deleted — stop it instead", 409)
-    db.delete(c)
+    """A draft is deleted. A campaign that texted is stopped (nobody still
+    waiting is texted) and hidden — its texts are KEPT so a late reply is still
+    matched to it and today's send count stays right."""
+    if c.status == "DRAFT":
+        db.delete(c)
+        db.commit()
+        return
+    stop(db, c)
+    c.deleted_at = _now()
     db.commit()
 
 
@@ -418,7 +425,8 @@ def _tick(db: Session, tenant_id) -> int:
 
     running = (
         db.query(TextCampaign)
-        .filter(TextCampaign.tenant_id == tenant_id, TextCampaign.status == "RUNNING")
+        .filter(TextCampaign.tenant_id == tenant_id, TextCampaign.status == "RUNNING",
+                TextCampaign.deleted_at.is_(None))
         .order_by(TextCampaign.started_at.asc())
         .all()
     )
@@ -689,7 +697,7 @@ def overview(db: Session, tenant_id) -> dict:
     s = get_settings(db, tenant_id)
     rows = (
         db.query(TextCampaign)
-        .filter(TextCampaign.tenant_id == tenant_id)
+        .filter(TextCampaign.tenant_id == tenant_id, TextCampaign.deleted_at.is_(None))
         .order_by(TextCampaign.created_at.desc())
         .limit(50)
         .all()
