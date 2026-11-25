@@ -720,7 +720,7 @@ def fleet_numbers() -> list[str]:
     out = []
     for raw in (settings.TELNYX_FROM_NUMBERS or "").split(","):
         n = replies.normalize_phone(raw)
-        if n:
+        if n and n not in out:    # the same number listed twice (e.g. two formats) counts once
             out.append(n)
     return out
 
