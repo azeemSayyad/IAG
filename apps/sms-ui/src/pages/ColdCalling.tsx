@@ -664,10 +664,25 @@ function TodayPanel({ t, limit, period, onPeriod }: { t: Overview["today"]; limi
   );
 }
 
-function PacingPanel({ s, onSave, busy }: { s: Settings; onSave: (p: Partial<Settings>) => void; busy: boolean }) {
-  const [d, setD] = useState(s);
-  useEffect(() => setD(s), [s]);
-  const dirty = JSON.stringify(d) !== JSON.stringify(s);
+function PacingPanel({ s, onSave, busy }: { s: Settings; onSave: (p: Partial<Settings>) => Promise<boolean>; busy: boolean }) {
+  // Only the fields the manager changed are kept here, so the page's 3-second
+  // refresh never wipes an unsaved edit (it used to reset "Dials per day" to 3).
+  const [edits, setEdits] = useState<Partial<Settings>>({});
+  const d: Settings = { ...s, ...edits };
+  const setD = (next: Settings) => {
+    const e: Partial<Settings> = {};
+    (Object.keys(next) as (keyof Settings)[]).forEach((k) => {
+      if (next[k] !== s[k]) (e as Record<string, unknown>)[k] = next[k];
+    });
+    setEdits(e);
+  };
+  const changed = (Object.keys(edits) as (keyof Settings)[]).filter((k) => edits[k] !== s[k]);
+  const dirty = changed.length > 0;
+  async function save() {
+    const patch: Partial<Settings> = {};
+    changed.forEach((k) => { (patch as Record<string, unknown>)[k] = edits[k]; });
+    if (await onSave(patch)) setEdits({});
+  }
   const row = (label: string, hint: string, k: "lines_per_agent" | "max_lines" | "ring_seconds" | "number_daily_cap",
     min: number, max: number, step = 1, unit = "") => (
     <label className="flex items-center justify-between gap-3 py-1.5" title={hint}>
@@ -707,10 +722,12 @@ function PacingPanel({ s, onSave, busy }: { s: Settings; onSave: (p: Partial<Set
           <input type="checkbox" checked={d.warmup} onChange={(e) => setD({ ...d, warmup: e.target.checked })} className="h-4 w-4 accent-[var(--accent)]" />
         </label>
       </div>
-      <div className="mt-2 flex justify-end gap-1.5">
-        {dirty && <button onClick={() => setD(s)} className={btn}>Cancel</button>}
-        <button onClick={() => onSave(d)} disabled={!dirty || busy} className="btn-glow rounded-lg px-3 py-1 text-xs font-bold text-white disabled:opacity-40">Save</button>
-      </div>
+      {dirty && (
+        <div className="mt-2 flex justify-end gap-1.5">
+          <button onClick={() => setEdits({})} className={btn}>Cancel</button>
+          <button onClick={save} disabled={busy} className="btn-glow rounded-lg px-3 py-1 text-xs font-bold text-white disabled:opacity-40">Save</button>
+        </div>
+      )}
     </Panel>
   );
 }
@@ -768,13 +785,15 @@ export default function ColdCalling() {
     };
   }, [load]);
 
-  async function save(patch: Partial<Settings>) {
+  async function save(patch: Partial<Settings>): Promise<boolean> {
     setBusy(true);
     try {
       await api("/cold/settings", { method: "PUT", body: JSON.stringify(patch) });
       await load();
+      return true;
     } catch (e) {
       setErr(errText(e, "Couldn't save."));
+      return false;
     } finally {
       setBusy(false);
     }
