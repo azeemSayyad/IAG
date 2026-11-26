@@ -355,6 +355,8 @@ def overview(db: Session, tenant_id: str, period: str = "today", date_from: str 
             "lines_target": schedule.lines_target(staffed, ratio, waiting, inbound_waiting, s.max_lines)
                             if s.enabled else 0,
             "worst_abandon_pct": worst,
+            # Online agents the Power Dialer can use (put on Power Dialer / Both by an admin)
+            "agents": [a for a in vs._agents_board(db, tenant_id) if a["mode"] in ("cold", "both")],
             # every caller ID at today's cap or resting -> the dialer can't place a call
             "numbers_full": bool(numbers) and not any(n["usable"] for n in numbers),
             "calls": [{

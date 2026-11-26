@@ -32,6 +32,7 @@ type Overview = {
   live: {
     agents_taking_calls: number; waiting: number; inbound_waiting: number; ringing: number; ratio: number;
     lines_target: number; worst_abandon_pct: number; numbers_full: boolean;
+    agents: LiveAgent[];
     calls: { id: string; phone_number: string; status: string; seconds: number }[];
     queue: { id: string; phone_number: string; kind: "texting" | "callback" | "dialer"; seconds: number }[];
   };
@@ -39,6 +40,20 @@ type Overview = {
     abandoned: number; cut_by_queue: number; failed: number };
   lists: ListRow[];
   numbers: NumberRow[];
+};
+type LiveAgent = {
+  user_id: string; name: string; mode: "cold" | "both"; line: boolean; since: string | null;
+  state: "on_call" | "waiting" | "busy" | "no_line" | "pool_only" | "break";
+  call: { customer_name: string | null; phone_number: string; connected_at: string | null } | null;
+};
+// What each online Power Dialer agent is doing right now.
+const AGENT_STATE: Record<LiveAgent["state"], { label: string; dot: string; text: string }> = {
+  on_call: { label: "On a call", dot: "bg-success animate-pulse", text: "text-success" },
+  waiting: { label: "Ready · waiting for a call", dot: "bg-accent", text: "text-accent" },
+  busy: { label: "Finishing a lead", dot: "bg-pending", text: "text-pending" },
+  no_line: { label: "Headset line not open", dot: "bg-danger", text: "text-danger" },
+  pool_only: { label: "On Leads · not taking calls", dot: "bg-black/25", text: "text-ink-muted" },
+  break: { label: "On break", dot: "bg-pending", text: "text-pending" },
 };
 type NumberRow = {
   number: string; state: string | null; calls_today: number; cap_today: number; warming_up: boolean;
@@ -515,8 +530,38 @@ function PeoplePanel({ hourStart, hourEnd, counts, dials }: { hourStart: number;
 
 function LivePanel({ live }: { live: Overview["live"] }) {
   const empty = live.calls.length === 0 && live.queue.length === 0;
+  const agents = live.agents || [];
+  const ready = agents.filter((a) => a.state === "waiting" || a.state === "on_call").length;
+  const secs = (iso: string | null) => (iso ? Math.max(0, Math.round((Date.now() - new Date(iso).getTime()) / 1000)) : 0);
   return (
     <Panel title="Live" icon={I.live} tone="dsec-success" right={!empty && <span className="h-2 w-2 animate-pulse rounded-full bg-success" />}>
+      <div className="mb-3">
+        <div className="mb-1 flex items-center justify-between text-[11px] font-semibold uppercase tracking-wide text-ink-faint">
+          <span>Agents online</span>
+          <span className="normal-case tracking-normal">{ready} ready of {agents.length}</span>
+        </div>
+        {agents.length === 0 ? (
+          <Empty>No Power Dialer agent is online. Agents pick Dialer in Lead Manager.</Empty>
+        ) : (
+          <ul className="max-h-[12rem] space-y-1 overflow-y-auto">
+            {agents.map((a) => {
+              const st = AGENT_STATE[a.state] || AGENT_STATE.pool_only;
+              return (
+                <li key={a.user_id} className="flex items-center gap-2 rounded-lg bg-white/70 px-2.5 py-1.5 text-xs">
+                  <span className={`h-2 w-2 flex-shrink-0 rounded-full ${st.dot}`} />
+                  <span className="truncate font-semibold text-ink" title={a.name}>{a.name}</span>
+                  {a.mode === "both" && <span className="rounded-full bg-black/5 px-1.5 text-[10px] font-semibold text-ink-muted" title="Also takes Auto dialer calls">+ Auto</span>}
+                  <span className={`ml-auto truncate text-right ${st.text}`}>
+                    {a.state === "on_call" && a.call
+                      ? <>{a.call.customer_name || formatPhone(a.call.phone_number)} · <span className="tabular-nums">{mmss(secs(a.call.connected_at))}</span></>
+                      : st.label}
+                  </span>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </div>
       {empty ? <Empty>Nothing ringing or waiting right now.</Empty> : (
         <div className="space-y-2">
           {live.queue.length > 0 && (
