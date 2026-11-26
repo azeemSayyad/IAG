@@ -26,8 +26,8 @@ export function SourceBadge({ source, className = "" }: { source?: string; class
   if (source === "COLD") {
     return (
       <span className={`inline-flex items-center gap-1 rounded-full bg-pending/15 px-2 py-0.5 text-[11px] font-bold text-pending ${className}`}
-        title="Cold call: from an uploaded list — they never texted us and don't know us yet. Introduce yourself.">
-        <span aria-hidden>🧊</span>Cold call · never texted
+        title="Power Dialer: from an uploaded list — they never texted us and don't know us yet. Introduce yourself.">
+        <span aria-hidden>🧊</span>Power Dialer · never texted
       </span>
     );
   }

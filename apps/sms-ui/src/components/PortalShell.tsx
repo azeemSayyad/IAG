@@ -77,7 +77,7 @@ const SMS_LINKS: { to: string; label: string; icon: string; show: () => boolean 
   { to: "/healthsherpa", label: "HealthSherpa Auth", icon: "shield", show: () => !!getRole() },
   { to: "/manager", label: "SMS Manager", icon: "users", show: canSeeManager },
   { to: "/dialer", label: "Auto Dialer", icon: "phone", show: canSeeManager },
-  { to: "/cold", label: "Cold Calling", icon: "phone", show: isOwner },
+  { to: "/cold", label: "Power Dialer", icon: "phone", show: isOwner },
   { to: "/monitoring", label: "SMS Monitoring", icon: "activity", show: canSeeMonitoring },
 ];
 

@@ -2,10 +2,12 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { api, authedFetch } from "../lib/api";
 import { formatPhone } from "../lib/phone";
 import { getSocket } from "../lib/socket";
+import AgentCampaigns from "../components/AgentCampaigns";
 
-/* Cold Calling (super_admin) — upload lists we never texted; the portal calls
+/* Power Dialer (super_admin; was "Cold Calling", renamed by Stan 2026-11-26) — upload lists we never texted; the portal calls
    them by the manager's "Dialer Logic" rules (backend app/cold_dialer).
-   Agents take these calls in Lead Manager (Auto dialer mode), same as YES calls.
+   Agents take these calls in Lead Manager on the Dialer; the Agents panel (admins) sets
+   who takes Power Dialer calls.
    Data: GET /cold/overview, polled every 3 s + nudged by cold:/voice: events. */
 
 type Settings = {
@@ -750,7 +752,7 @@ export default function ColdCalling() {
       setOv(await api<Overview>(`/cold/overview?${qs}`));
       setErr("");
     } catch (e) {
-      setErr(errText(e, "Couldn't load cold calling."));
+      setErr(errText(e, "Couldn't load the Power Dialer."));
     }
   }, [qs]);
 
@@ -796,7 +798,7 @@ export default function ColdCalling() {
       {/* Header */}
       <div className="glass flex flex-wrap items-center gap-x-4 gap-y-2 rounded-2xl px-5 py-3.5">
         <div>
-          <h1 className="text-xl font-bold tracking-tight text-ink">Cold Calling</h1>
+          <h1 className="text-xl font-bold tracking-tight text-ink">Power Dialer</h1>
           <p className="text-xs text-ink-muted">Calls uploaded lists we never texted and puts live answers through to agents.</p>
         </div>
         <div className="flex flex-wrap gap-1.5">
@@ -810,7 +812,7 @@ export default function ColdCalling() {
         </div>
         <label className={`ml-auto flex items-center gap-2.5 rounded-xl border border-hairline-soft bg-white/60 px-3 py-1.5 ${busy || (!s.enabled && !ov.available) ? "cursor-not-allowed opacity-50" : "cursor-pointer"}`}>
           <span className={`text-sm font-semibold ${s.enabled ? "text-success" : "text-ink-muted"}`}>{s.enabled ? "Dialing on" : "Dialing off"}</span>
-          <button type="button" role="switch" aria-checked={s.enabled} aria-label="Cold calling"
+          <button type="button" role="switch" aria-checked={s.enabled} aria-label="Power Dialer"
             onClick={() => save({ enabled: !s.enabled })} disabled={busy || (!s.enabled && !ov.available)}
             className={`relative h-6 w-11 flex-shrink-0 rounded-full transition-colors ${s.enabled ? "bg-success" : "bg-black/20"}`}>
             <span className={`absolute left-0.5 top-0.5 h-5 w-5 rounded-full bg-[#fff] shadow transition-transform ${s.enabled ? "translate-x-5" : ""}`} />
@@ -822,7 +824,7 @@ export default function ColdCalling() {
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         <Kpi label="Agents taking calls" value={live.agents_taking_calls} icon={I.users}
           tone={s.enabled && live.agents_taking_calls === 0 ? "pending" : "accent"}
-          sub={live.agents_taking_calls ? "Auto dialer mode, line open" : "Agents pick Auto dialer in Lead Manager"} />
+          sub={live.agents_taking_calls ? "On the Dialer, line open" : "Put agents on Power Dialer below; they pick Dialer"} />
         <Kpi label="Lines dialing" value={live.ringing} of={live.lines_target} icon={I.phone} tone="accent"
           bar={live.lines_target ? (live.ringing / live.lines_target) * 100 : 0}
           sub={!s.enabled ? "Dialing is off" : live.waiting === 1 ? "1 waiting → only 1 line" : live.waiting >= r.queue_limit ? "Queue full → stopped" : `Up to ${s.max_lines} at once`} />
@@ -842,6 +844,7 @@ export default function ColdCalling() {
         </div>
         <div className="space-y-4">
           <LivePanel live={live} />
+          <AgentCampaigns />
           <TodayPanel t={ov.today} limit={limit} period={period} onPeriod={setPeriod} />
           <PacingPanel s={s} onSave={save} busy={busy} />
           <RulesPanel r={r} />

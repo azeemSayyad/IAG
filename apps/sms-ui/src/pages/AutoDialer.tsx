@@ -1295,11 +1295,11 @@ export default function AutoDialer() {
                       {a.name}
                       {a.mode === "cold" && a.state !== "pool_only" && (
                         <span className="ml-2 rounded-full bg-pending/12 px-2 py-0.5 text-[11px] font-semibold text-pending"
-                          title="Chose Cold calls in Lead Manager — gets no YES-reply calls">Cold calls</span>
+                          title="Put on Power Dialer by an admin — gets no YES-reply calls">Power Dialer</span>
                       )}
                       {a.mode === "both" && a.state !== "pool_only" && (
                         <span className="ml-2 rounded-full bg-success/12 px-2 py-0.5 text-[11px] font-semibold text-success"
-                          title="Chose Both calls in Lead Manager — gets YES-reply calls first, cold calls too">Both calls</span>
+                          title="Put on both by an admin — YES-reply calls first, Power Dialer too">Auto + Power</span>
                       )}
                     </span>
                     {a.call ? (

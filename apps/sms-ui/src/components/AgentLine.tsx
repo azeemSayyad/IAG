@@ -401,7 +401,7 @@ export default function AgentLine() {
               {pop.source === "COLD" && (
                 <span className="rounded-full bg-pending/15 px-2 py-0.5 text-[11px] font-bold text-pending"
                   title="From an uploaded list — they never texted us. Introduce yourself.">
-                  🧊 {pop.call?.direction === "inbound" ? "Cold lead calling back" : "Cold call · never texted"}
+                  🧊 {pop.call?.direction === "inbound" ? "Power Dialer lead calling back" : "Power Dialer · never texted"}
                 </span>
               )}
               {pop.list_name && (

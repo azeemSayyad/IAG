@@ -71,7 +71,7 @@ export default function App() {
           path="/dialer"
           element={canSeeManager() ? <AutoDialer /> : <Navigate to={home} replace />}
         />
-        {/* Cold Calling (lists we never texted, Dialer Logic PDF): owner only (super_admin + dev). */}
+        {/* Power Dialer (was Cold Calling; lists we never texted, Dialer Logic PDF): owner only (super_admin + dev). */}
         <Route
           path="/cold"
           element={owner ? <ColdCalling /> : <Navigate to={home} replace />}

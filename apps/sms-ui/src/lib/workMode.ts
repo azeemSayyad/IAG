@@ -1,32 +1,34 @@
 import { api } from "./api";
 
 /* How an agent works this session — ONE system at a time (owner, 2026-11-17):
-     "sms"    = SMS leads: the pool offers leads in the popup; no dialer calls.
-     "dialer" = Auto dialer: the phone line takes YES-reply (texting) calls; no pool popups.
-     "cold"   = Cold calls: the phone line takes cold-calling list calls (app/cold_dialer).
-     "both"   = Both calls: the phone line takes Auto dialer AND cold calls; texting calls
-                always reach them first (Dialer Logic rule 16).
+     "sms"    = Leads: the pool offers leads in the popup; no dialer calls.
+     "dialer" = Dialer: the phone line takes calls; no pool popups.
+   WHICH calls the line takes is NOT the agent's choice (Stan, 2026-11-26): an admin
+   puts each agent on the Auto dialer ("yes" — people who replied YES to our texts),
+   the Power Dialer ("cold" — lists we never texted) or both, in Power Dialer → Agents
+   (sms_queue_agents.voice_mode, POST /voice/dialer/assignments).
    The server holds the truth (sms_queue_agents.voice_ready + status); this
    file only remembers that the agent CHOSE in this browser tab, so a fresh
    login always asks again. sessionStorage survives reloads and page changes in
    the same tab, and is gone in a new tab / after closing the browser. */
 
-export type WorkMode = "sms" | "dialer" | "cold" | "both";
+export type WorkMode = "sms" | "dialer";
 export type VoiceMode = "yes" | "cold" | "both";
 
-/** Server phone mode (sms_queue_agents.voice_mode) <-> the agent's choice. */
-export function modeFromServer(m?: string | null): WorkMode {
-  return m === "cold" ? "cold" : m === "both" ? "both" : "dialer";
-}
-export function voiceModeFor(m: WorkMode): VoiceMode | null {
-  return m === "dialer" ? "yes" : m === "cold" ? "cold" : m === "both" ? "both" : null;
-}
+/** What the admin put the agent on, in words. */
+export const CAMPAIGN_LABEL: Record<VoiceMode, string> = {
+  yes: "Auto dialer",
+  cold: "Power Dialer",
+  both: "Auto dialer + Power Dialer",
+};
+
 const KEY = "iagWorkMode";
 
 export function getWorkMode(): WorkMode | null {
   try {
     const v = sessionStorage.getItem(KEY);
-    return v === "sms" || v === "dialer" || v === "cold" || v === "both" ? v : null;
+    if (v === "sms" || v === "dialer") return v;
+    return v === "cold" || v === "both" ? "dialer" : null;   // older tabs: any phone mode = Dialer
   } catch {
     return null;
   }
@@ -46,7 +48,7 @@ let fresh: Promise<void> | null = null;
  *  hasn't chosen a mode in this tab yet and the server still has them online
  *  from an earlier session (offered a lead the moment they log in — the popup
  *  then covered the dialer switch), take them offline so Lead Manager asks
- *  "SMS leads or Auto dialer?" first. Someone in the middle of a lead or a call
+ *  "Leads or Dialer?" first. Someone in the middle of a lead or a call
  *  is never interrupted: their mode is just remembered. */
 export function freshStart(): Promise<void> {
   if (fresh) return fresh;
@@ -56,11 +58,11 @@ export function freshStart(): Promise<void> {
       const [s, c, d] = await Promise.all([
         api<{ status: string }>("/sms/queue/status"),
         api<{ lead: { status: string } | null }>("/sms/queue/current"),
-        api<{ agent: { ready: boolean; mode?: string } }>("/voice/dialer/state").catch(() => null),
+        api<{ agent: { ready: boolean } }>("/voice/dialer/state").catch(() => null),
       ]);
       const ready = !!d?.agent?.ready;
       if (c.lead?.status === "IN_PROGRESS" || s.status === "ON_CALL") {
-        setWorkMode(ready ? modeFromServer(d?.agent?.mode) : "sms");
+        setWorkMode(ready ? "dialer" : "sms");
         return;
       }
       if (s.status && s.status !== "OFFLINE") {

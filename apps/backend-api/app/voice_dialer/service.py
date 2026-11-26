@@ -1625,6 +1625,78 @@ def on_agent_line_ended(db: Session, leg_uuid: str) -> list[dict]:
     return events
 
 
+MODE_LABEL = {"yes": "Auto dialer", "cold": "Power Dialer", "both": "Auto dialer + Power Dialer"}
+
+
+def agent_assignments(db: Session, tenant_id) -> list[dict]:
+    """Every active agent and the dialer campaign(s) an admin put them on
+    (Stan, 2026-11-26: agents only choose Leads or Dialer)."""
+    from app.core.active_agents import active_user_clause
+    from app.models.user import User
+
+    setter = {}
+    rows = (
+        db.query(User, SmsQueueAgent)
+        .outerjoin(SmsQueueAgent, (SmsQueueAgent.user_id == User.id) & (SmsQueueAgent.tenant_id == tenant_id))
+        .filter(User.tenant_id == tenant_id, active_user_clause(),
+                func.lower(func.coalesce(User.role, "")).notin_(qs.ADMIN_ROLES + ("dev",)))
+        .order_by(User.first_name.asc(), User.last_name.asc())
+        .all()
+    )
+    ids = {a.voice_mode_set_by for _, a in rows if a is not None and a.voice_mode_set_by}
+    if ids:
+        setter = {u.id: f"{u.first_name or ''} {u.last_name or ''}".strip() or u.email
+                  for u in db.query(User).filter(User.id.in_(ids)).all()}
+    out = []
+    for u, a in rows:
+        mode = (a.voice_mode if a is not None else None) or "yes"
+        out.append({
+            "user_id": str(u.id),
+            "name": f"{u.first_name or ''} {u.last_name or ''}".strip() or u.email,
+            "mode": mode,
+            "mode_label": MODE_LABEL.get(mode, mode),
+            "status": a.status if a is not None else "OFFLINE",
+            "on_dialer": bool(a is not None and a.voice_ready and a.status != "OFFLINE"),
+            "set_by": setter.get(a.voice_mode_set_by) if a is not None else None,
+            "set_at": a.voice_mode_set_at.isoformat() if a is not None and a.voice_mode_set_at else None,
+        })
+    return out
+
+
+def assign_mode(db: Session, tenant_id, admin_id: str, user_id: str, mode: str) -> list[dict]:
+    """An admin puts an agent on Auto dialer ("yes"), Power Dialer ("cold") or both.
+    Takes effect at once, even while the agent is on the line."""
+    from app.models.user import User
+
+    if mode not in VOICE_MODES:
+        raise ValueError("mode must be yes, cold or both")
+    u = db.query(User).filter(User.id == user_id, User.tenant_id == tenant_id).first()
+    if u is None:
+        raise LookupError("Agent not found")
+    agent = qs._get_or_create_agent(db, tenant_id, user_id)
+    agent.voice_mode = mode
+    agent.voice_mode_set_by = admin_id
+    agent.voice_mode_set_at = _now()
+    db.commit()
+    return [_evt("user", user_id, "voice:mode", {"mode": mode})] + tick(db, tenant_id)
+
+
+def assign_mode_all(db: Session, tenant_id, admin_id: str, mode: str) -> list[dict]:
+    """"Set all": every active agent on the same campaign(s) at once."""
+    if mode not in VOICE_MODES:
+        raise ValueError("mode must be yes, cold or both")
+    now = _now()
+    events: list[dict] = []
+    for row in agent_assignments(db, tenant_id):
+        agent = qs._get_or_create_agent(db, tenant_id, row["user_id"])
+        agent.voice_mode = mode
+        agent.voice_mode_set_by = admin_id
+        agent.voice_mode_set_at = now
+        events.append(_evt("user", row["user_id"], "voice:mode", {"mode": mode}))
+    db.commit()
+    return events + tick(db, tenant_id)
+
+
 def set_ready(db: Session, tenant_id, user_id: str, on: bool, mode: str | None = None) -> list[dict]:
     """The agent's "Taking calls" switch — phones only, no pool leads.
 

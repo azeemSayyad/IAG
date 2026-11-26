@@ -271,10 +271,43 @@ async def dialer_ready(
     tenant_id: str = Depends(get_tenant_id),
     user: User = Depends(get_current_active_user),
 ):
-    """Agent's "Ready for calls" switch (separate from Join queue)."""
-    await _flush(await _run(service.set_ready, db, tenant_id, str(user.id), on,
-                            mode if mode in ("yes", "cold", "both") else None))
+    """Agent's "Dialer" switch (separate from Join queue). Which campaigns the
+    line takes (Auto dialer / Power Dialer / both) is set by an admin
+    (/voice/dialer/assignments) — `mode` from the agent is ignored."""
+    await _flush(await _run(service.set_ready, db, tenant_id, str(user.id), on, None))
     return await _run(service.agent_state, db, tenant_id, str(user.id))
+
+
+@router.get("/voice/dialer/assignments")
+async def dialer_assignments(db: Session = Depends(get_db), tenant_id: str = Depends(get_tenant_id),
+                             _u: User = Depends(_require_manager)):
+    """Every agent and the dialer campaign(s) they take calls for."""
+    return await _run(service.agent_assignments, db, tenant_id)
+
+
+@router.post("/voice/dialer/assignments/all")
+async def dialer_assign_all(mode: str = Body(..., embed=True), db: Session = Depends(get_db),
+                            tenant_id: str = Depends(get_tenant_id), user: User = Depends(_require_manager)):
+    """Admin puts EVERY agent on Auto dialer (yes), Power Dialer (cold) or both."""
+    try:
+        await _flush(await _run(service.assign_mode_all, db, tenant_id, str(user.id), mode))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return await _run(service.agent_assignments, db, tenant_id)
+
+
+@router.post("/voice/dialer/assignments")
+async def dialer_assign(user_id: str = Body(..., embed=True), mode: str = Body(..., embed=True),
+                        db: Session = Depends(get_db), tenant_id: str = Depends(get_tenant_id),
+                        user: User = Depends(_require_manager)):
+    """Admin puts an agent on Auto dialer (yes), Power Dialer (cold) or both."""
+    try:
+        await _flush(await _run(service.assign_mode, db, tenant_id, str(user.id), user_id, mode))
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return await _run(service.agent_assignments, db, tenant_id)
 
 
 @router.post("/voice/dialer/hangup")

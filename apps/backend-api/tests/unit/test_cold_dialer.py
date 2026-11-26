@@ -1007,3 +1007,31 @@ def test_number_cap_rest_and_health(env, monkeypatch):
     assert env.real_caller_id(env.db, env.tenant, state="NY") == NY2
     env.settings.warmup = True                                                # NY2 never called -> 20 today
     assert lists.number_health(env.db, env.settings, env.clock["now"])[1]["cap_today"] == 10
+
+
+def test_admin_sets_which_calls_an_agent_takes(env):
+    from app.voice_dialer import service as vs
+
+    u, a = env.agent("Amy", mode="yes")
+    boss, _ = env.agent("Boss", mode="yes")
+    vs.assign_mode(env.db, env.tenant, str(boss.id), str(u.id), "cold")
+    env.db.refresh(a)
+    assert a.voice_mode == "cold" and a.voice_mode_set_by == boss.id and a.voice_mode_set_at
+    row = next(r for r in vs.agent_assignments(env.db, env.tenant) if r["user_id"] == str(u.id))
+    assert row["mode"] == "cold" and row["mode_label"] == "Power Dialer"
+    with pytest.raises(ValueError):
+        vs.assign_mode(env.db, env.tenant, str(boss.id), str(u.id), "everything")
+
+
+def test_admin_sets_every_agent_at_once(env):
+    from app.voice_dialer import service as vs
+
+    boss, _ = env.agent("Boss", mode="yes")
+    env.agent("Amy", mode="yes")
+    env.agent("Bob", mode="cold")
+    rows = vs.agent_assignments(env.db, env.tenant)
+    vs.assign_mode_all(env.db, env.tenant, str(boss.id), "both")
+    after = vs.agent_assignments(env.db, env.tenant)
+    assert len(after) == len(rows) and all(r["mode"] == "both" for r in after)
+    with pytest.raises(ValueError):
+        vs.assign_mode_all(env.db, env.tenant, str(boss.id), "nope")

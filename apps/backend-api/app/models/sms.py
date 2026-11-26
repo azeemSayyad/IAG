@@ -163,6 +163,9 @@ class SmsQueueAgent(Base):
     # Which calls a voice_ready agent takes (migration 078): "yes" = YES-reply /
     # texting calls (auto dialer), "cold" = cold-calling lists (app/cold_dialer).
     voice_mode = Column(String(10), nullable=False, default="yes", server_default="yes")
+    # Set by an admin (Stan, 2026-11-26): agents only choose Leads or Dialer.
+    voice_mode_set_by = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    voice_mode_set_at = Column(DateTime(timezone=True), nullable=True)
 
     created_at = Column(DateTime(timezone=True), nullable=False, default=_now)
     updated_at = Column(DateTime(timezone=True), nullable=False, default=_now, onupdate=_now)

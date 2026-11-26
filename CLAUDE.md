@@ -35,7 +35,7 @@ http://127.0.0.1:5500/login.html (admin@local.test / Admin123!, agent@local.test
 | Auto Dialer `/sms/#/dialer` | same as SMS Manager |
 | HealthSherpa Auth `/sms/#/healthsherpa` | everyone signed in (server scopes rows) |
 | └ its Text campaigns tab | super_admin, admin (tenant_admin/admin) and head manage; managers + the campaign's HealthSherpa agent can view |
-| Text campaigns, Expenses, Cold Calling `/sms/#/cold` | super_admin (+ dev) |
+| Text campaigns, Expenses, Power Dialer `/sms/#/cold` | super_admin (+ dev) |
 
 Sidebar links come from THREE places — change all that apply: static `.html`
 pages, `prefs-extras.js` / `services/error-boundary.js` (injected links), and
@@ -55,8 +55,12 @@ pages, `prefs-extras.js` / `services/error-boundary.js` (injected links), and
   fresh login: `lib/workMode.ts` `freshStart()` takes an agent still online from an
   earlier session offline before any popup can show (not if mid-lead / on a call);
   the choice is kept in `sessionStorage` for that tab.
-- Phone choices (`sms_queue_agents.voice_mode`): **Auto dialer** `yes`, **Cold calls** `cold`,
-  **Both calls** `both` (2026-11-23, PDF rule 16) — takes both kinds; `service.takes()` /
+- **Agents see only 2 cards / a 2-way switch: Leads or Dialer** (Stan, 2026-11-26). WHICH
+  calls the Dialer takes is set by an admin per agent in Power Dialer → **Agents**
+  (`components/AgentCampaigns.tsx`, `GET/POST /voice/dialer/assignments`, migration 082
+  `voice_mode_set_by/_at`); `/voice/dialer/ready` ignores a `mode` from the agent.
+- Phone campaigns (`sms_queue_agents.voice_mode`): **Auto dialer** `yes`, **Power Dialer** `cold`,
+  **Both** `both` (2026-11-23, PDF rule 16) — takes both kinds; `service.takes()` /
   `_ready_agents` give each call to its own-only agents first, so "both" agents stay free for
   texting calls; texting callers / YES answers are first in `queue_order`, and a texting
   caller waiting while any "both" agent is on the line pauses cold dialing.
@@ -105,14 +109,14 @@ pages, `prefs-extras.js` / `services/error-boundary.js` (injected links), and
   threadpool (`_run`). Doing that once froze the whole app.
 - Without Telnyx keys (non-production) a simulator plays the carrier for testing.
 
-## Cold Calling (super_admin) — `app/cold_dialer/`, page `/sms/#/cold`
+## Power Dialer (super_admin; was "Cold Calling") — `app/cold_dialer/`, page `/sms/#/cold`
 
 Manager's "Dialer Logic" PDF (2026-11-22). Lists we NEVER texted, uploaded as CSV and
 dialed by the portal. **Separate from the YES Auto Dialer** (own tables `cold_lists`,
 `cold_leads`, `cold_dialer_settings`, migration 077); calls are `voice_call_attempts`
 rows with `cold_lead_id` (outbound = our dial, inbound = they rang us back), so
 recordings, listen-in and the agent screen pop are shared. Agents take them in Lead
-Manager in Auto dialer mode. Rules live as pure functions in `schedule.py`.
+Manager on the Dialer when an admin put them on Power Dialer (or Both). Rules live as pure functions in `schedule.py`.
 - **Pacing** (`engine.py`, runs after the YES dialer in `service.tick` — YES first):
   agents taking calls (free or busy) × lines per agent, capped by "Most lines at once" (default 3, migration 079; never over 5); eased off at 2% / 1 line
   per agent at 3% abandoned (per list, 30 days, our dials only). Queue = everyone on
