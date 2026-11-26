@@ -139,6 +139,11 @@ Manager on the Dialer when an admin put them on Power Dialer (or Both). Rules li
   31 days of its national DNC check (`cold_lists.dnc_checked_on`, `POST /cold/lists/{id}/dnc-check`);
   Medicare rows are skipped on upload (`lists.is_medicare`). "Our numbers" panel = calls/cap +
   2-day vs 2-week answer rate (`schedule.looks_flagged`).
+- **Agents on a call** (Stan 2026-11-26, migration 083, `engine.agent_capacity`, `schedule.predials`):
+  free agents get full lines; an agent ON a call gets ONE pre-dialed line only from 5 min (normal
+  end ~7-8) and again from 13 min (problem call ~15), none 7-13; hung up but still marking the
+  disposition = nothing until it's saved (disposition triggers the dialer). Minutes are settings
+  (Pacing → "Agent on a call"); 20+ min = an alert pill only, the call is never cut.
 - **Answer** (`calls.py`): free agent → bridged; else the PDF's hold message within 2 s
   + music + press 9 opt-out. Someone we called ringing back hears rule-12 wording.
   Queue order (`inbound.queue_order`): texting callers, then cold callbacks, then dialer

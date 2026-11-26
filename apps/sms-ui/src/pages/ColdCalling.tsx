@@ -3,6 +3,7 @@ import { api, authedFetch } from "../lib/api";
 import { formatPhone } from "../lib/phone";
 import { getSocket } from "../lib/socket";
 import AgentCampaigns from "../components/AgentCampaigns";
+import RecordingPlayer from "../components/RecordingPlayer";
 
 /* Power Dialer (super_admin; was "Cold Calling", renamed by Stan 2026-11-26) — upload lists we never texted; the portal calls
    them by the manager's "Dialer Logic" rules (backend app/cold_dialer).
@@ -13,6 +14,7 @@ import AgentCampaigns from "../components/AgentCampaigns";
 type Settings = {
   enabled: boolean; lines_per_agent: number; max_lines: number; auto_adjust: boolean; ring_seconds: number;
   dials_per_day: number; number_daily_cap: number; warmup: boolean;
+  predial_after_min: number; long_call_min: number; problem_predial_min: number; long_call_alert_min: number;
 };
 type ListRow = {
   id: string; name: string; status: "RUNNING" | "PAUSED"; created_at: string | null;
@@ -33,6 +35,8 @@ type Overview = {
     agents_taking_calls: number; waiting: number; inbound_waiting: number; ringing: number; ratio: number;
     lines_target: number; worst_abandon_pct: number; numbers_full: boolean;
     agents: LiveAgent[];
+    capacity: { free: number; predial: number; on_call: number; wrapup: number };
+    long_calls: { user_id: string; name: string; minutes: number }[];
     calls: { id: string; phone_number: string; status: string; seconds: number }[];
     queue: { id: string; phone_number: string; kind: "texting" | "callback" | "dialer"; seconds: number }[];
   };
@@ -65,6 +69,8 @@ type Lead = {
   status: string; set_dials: number; days_tried: number; hours_tried: number[]; total_dials: number;
   last_result: string | null; last_dial_at: string | null; next_dial_at: string | null;
   callback_choice: string | null; callback_consent_at: string | null;
+  calls: { attempt_id: string; at: string | null; recording: "stored" | "pending" | "failed" | null;
+    agent_name: string | null; duration_seconds: number | null; direction: string }[];
 };
 // Rule 13: who gets the next free agent, in this order.
 const QUEUE_KIND: Record<string, string> = { texting: "1 · Texting caller", callback: "2 · Called us back", dialer: "3 · Dialer answer" };
@@ -470,7 +476,7 @@ function PeoplePanel({ hourStart, hourEnd, counts, dials }: { hourStart: number;
       </div>
       {!data ? <Empty>Loading…</Empty> : data.items.length === 0 ? <Empty>Nobody here.</Empty> : (
         <div className="max-h-[26rem] overflow-auto rounded-xl border border-hairline-soft bg-white/50">
-          <table className="w-full min-w-[40rem] text-xs">
+          <table className="w-full min-w-[52rem] text-xs">
             <thead className="sticky top-0 bg-white/90 text-left text-[11px] uppercase tracking-wide text-ink-faint backdrop-blur">
               <tr>
                 <th className="px-3 py-2 font-semibold">Person</th>
@@ -479,6 +485,7 @@ function PeoplePanel({ hourStart, hourEnd, counts, dials }: { hourStart: number;
                 <th className="px-3 py-2 text-right font-semibold">Dials</th>
                 <th className="px-3 py-2 font-semibold">Last</th>
                 <th className="px-3 py-2 font-semibold">Next</th>
+                <th className="px-3 py-2 font-semibold">Recording</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-hairline-soft">
@@ -513,6 +520,22 @@ function PeoplePanel({ hourStart, hourEnd, counts, dials }: { hourStart: number;
                       </div>
                     )}
                   </td>
+                  <td className="px-3 py-2">
+                    {(l.calls || []).length === 0 ? <span className="text-ink-faint">—</span> : (
+                      <div className="space-y-1">
+                        {l.calls.map((c) => (
+                          <div key={c.attempt_id}>
+                            <RecordingPlayer attemptId={c.attempt_id} status={c.recording} download />
+                            <div className="mt-0.5 text-[10px] text-ink-faint">
+                              {when(c.at)}{c.agent_name ? ` · ${c.agent_name}` : ""}
+                              {c.duration_seconds ? ` · ${mmss(c.duration_seconds)}` : ""}
+                              {c.direction === "inbound" ? " · they called us" : ""}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </td>
                 </tr>
               ))}
             </tbody>
@@ -528,7 +551,7 @@ function PeoplePanel({ hourStart, hourEnd, counts, dials }: { hourStart: number;
 
 // ---- right column -------------------------------------------------------------------------
 
-function LivePanel({ live }: { live: Overview["live"] }) {
+function LivePanel({ live, alertMin }: { live: Overview["live"]; alertMin: number }) {
   const empty = live.calls.length === 0 && live.queue.length === 0;
   const agents = live.agents || [];
   const ready = agents.filter((a) => a.state === "waiting" || a.state === "on_call").length;
@@ -553,7 +576,10 @@ function LivePanel({ live }: { live: Overview["live"] }) {
                   {a.mode === "both" && <span className="rounded-full bg-black/5 px-1.5 text-[10px] font-semibold text-ink-muted" title="Also takes Auto dialer calls">+ Auto</span>}
                   <span className={`ml-auto truncate text-right ${st.text}`}>
                     {a.state === "on_call" && a.call
-                      ? <>{a.call.customer_name || formatPhone(a.call.phone_number)} · <span className="tabular-nums">{mmss(secs(a.call.connected_at))}</span></>
+                      ? <span className={secs(a.call.connected_at) >= alertMin * 60 ? "font-semibold text-danger" : ""}>
+                          {secs(a.call.connected_at) >= alertMin * 60 ? "⏱ " : ""}
+                          {a.call.customer_name || formatPhone(a.call.phone_number)} · <span className="tabular-nums">{mmss(secs(a.call.connected_at))}</span>
+                        </span>
                       : st.label}
                   </span>
                 </li>
@@ -728,7 +754,8 @@ function PacingPanel({ s, onSave, busy }: { s: Settings; onSave: (p: Partial<Set
     changed.forEach((k) => { (patch as Record<string, unknown>)[k] = edits[k]; });
     if (await onSave(patch)) setEdits({});
   }
-  const row = (label: string, hint: string, k: "lines_per_agent" | "max_lines" | "ring_seconds" | "number_daily_cap",
+  const row = (label: string, hint: string, k: "lines_per_agent" | "max_lines" | "ring_seconds" | "number_daily_cap"
+    | "predial_after_min" | "long_call_min" | "problem_predial_min" | "long_call_alert_min",
     min: number, max: number, step = 1, unit = "") => (
     <label className="flex items-center justify-between gap-3 py-1.5" title={hint}>
       <span className="text-xs text-ink-soft">{label}</span>
@@ -767,6 +794,15 @@ function PacingPanel({ s, onSave, busy }: { s: Settings; onSave: (p: Partial<Set
           <input type="checkbox" checked={d.warmup} onChange={(e) => setD({ ...d, warmup: e.target.checked })} className="h-4 w-4 accent-[var(--accent)]" />
         </label>
       </div>
+      <div className="mb-1 mt-3 text-[11px] font-semibold uppercase tracking-wide text-ink-faint" title="While an agent is talking, ONE line rings for them only near the end of the call. Nothing while they mark the disposition.">
+        Agent on a call (minutes)
+      </div>
+      <div className="divide-y divide-hairline-soft">
+        {row("Start next call at", "Normal call nearly over: 1 line rings for this agent", "predial_after_min", 1, 60, 1, "m")}
+        {row("Long call after", "Past this = a problem call: stop dialing for them", "long_call_min", 1, 60, 1, "m")}
+        {row("Problem call: start next at", "Problem call nearly over: 1 line again", "problem_predial_min", 1, 90, 1, "m")}
+        {row("Alert after", "Shows an alert on this page. The call is never cut.", "long_call_alert_min", 1, 120, 1, "m")}
+      </div>
       {dirty && (
         <div className="mt-2 flex justify-end gap-1.5">
           <button onClick={() => setEdits({})} className={btn}>Cancel</button>
@@ -788,6 +824,7 @@ function RulesPanel({ r }: { r: Overview["rules"] }) {
     `${Math.round(r.hold_limit_seconds / 60)} min on hold → they pick a call-back time`,
     `A list dials for ${r.dnc_scrub_days} days after its national DNC check · Medicare rows are never dialed`,
     `Each number stops at its daily limit · new numbers start at ${r.warmup_start}/day`,
+    `Agent on a call: 1 line rings near the end of the call · nothing while they mark the disposition`,
   ];
   return (
     <Panel title="How it dials" icon={I.info} tone="dsec-accent2">
@@ -872,6 +909,9 @@ export default function ColdCalling() {
           {live.inbound_waiting > 0 && <Pill tone="pending">A caller is waiting · dialing paused</Pill>}
           {live.worst_abandon_pct >= limit && <Pill tone="danger">A list is at {live.worst_abandon_pct}% abandoned</Pill>}
           {s.enabled && live.numbers_full && <Pill tone="danger">Every number is at today's limit · dialing waits</Pill>}
+          {live.long_calls?.map((c) => (
+            <Pill key={c.user_id} tone="danger">⏱ {c.name} on a call {c.minutes} min</Pill>
+          ))}
           {needDnc > 0 && <Pill tone="pending">{needDnc} list{needDnc === 1 ? "" : "s"} waiting for a DNC check</Pill>}
         </div>
         <label className={`ml-auto flex items-center gap-2.5 rounded-xl border border-hairline-soft bg-white/60 px-3 py-1.5 ${busy || (!s.enabled && !ov.available) ? "cursor-not-allowed opacity-50" : "cursor-pointer"}`}>
@@ -888,7 +928,9 @@ export default function ColdCalling() {
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         <Kpi label="Agents taking calls" value={live.agents_taking_calls} icon={I.users}
           tone={s.enabled && live.agents_taking_calls === 0 ? "pending" : "accent"}
-          sub={live.agents_taking_calls ? "On the Dialer, line open" : "Put agents on Power Dialer below; they pick Dialer"} />
+          sub={live.agents_taking_calls
+            ? `${live.capacity?.free ?? 0} free · ${live.capacity?.on_call ?? 0} on a call · ${live.capacity?.wrapup ?? 0} finishing a lead`
+            : "Put agents on Power Dialer below; they pick Dialer"} />
         <Kpi label="Lines dialing" value={live.ringing} of={live.lines_target} icon={I.phone} tone="accent"
           bar={live.lines_target ? (live.ringing / live.lines_target) * 100 : 0}
           sub={!s.enabled ? "Dialing is off" : live.waiting === 1 ? "1 waiting → only 1 line" : live.waiting >= r.queue_limit ? "Queue full → stopped" : `Up to ${s.max_lines} at once`} />
@@ -907,7 +949,7 @@ export default function ColdCalling() {
           <PeoplePanel hourStart={r.hour_start} hourEnd={r.hour_end} counts={counts} dials={r.dials_per_set} />
         </div>
         <div className="space-y-4">
-          <LivePanel live={live} />
+          <LivePanel live={live} alertMin={s.long_call_alert_min || 20} />
           <AgentCampaigns />
           <TodayPanel t={ov.today} limit={limit} period={period} onPeriod={setPeriod} />
           <PacingPanel s={s} onSave={save} busy={busy} />

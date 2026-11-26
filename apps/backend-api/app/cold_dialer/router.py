@@ -55,7 +55,10 @@ async def overview(period: str = Query("today"), date_from: str | None = Query(N
 @router.put("/settings")
 async def settings(data: dict = Body(...), db: Session = Depends(get_db),
                    tenant_id: str = Depends(get_tenant_id), _u: User = Depends(_require_owner)):
-    return await _run(engine.update_settings, db, tenant_id, data)
+    try:
+        return await _run(engine.update_settings, db, tenant_id, data)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
 
 
 @router.post("/lists/upload")

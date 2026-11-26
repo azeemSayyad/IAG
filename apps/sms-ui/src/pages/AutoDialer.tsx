@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../lib/api";
 import { getAccessToken, isAdminClass, isOwner } from "../lib/auth";
 import { DialButton } from "../components/DialDrawer";
+import RecordingPlayer from "../components/RecordingPlayer";
 import DialerNotes from "../components/DialerNotes";
 import ListenIn, { type Listener } from "../components/ListenIn";
 import TextCampaigns from "../components/TextCampaigns";
@@ -335,36 +336,6 @@ function NumberInput({ value, onChange, min, max, step = 1, suffix, disabled }: 
       <span className="text-[11px] text-ink-faint">{min}–{max}</span>
     </div>
   );
-}
-
-/** Play a call recording inline. <audio> can't send headers, so the token
-    rides in the URL (same as training videos). */
-function RecordingPlayer({ attemptId, status }: { attemptId: string; status: string | null }) {
-  const [open, setOpen] = useState(false);
-  const [failed, setFailed] = useState(false);
-  if (status === "pending") return <span className="text-xs text-ink-faint">Saving…</span>;
-  if (status === "failed") return <span className="text-xs text-danger">Not saved</span>;
-  if (status !== "stored") return <span className="text-xs text-ink-faint">—</span>;
-  if (!open) {
-    return (
-      <button onClick={() => setOpen(true)} title="Play recording"
-        className="inline-flex items-center gap-1.5 rounded-full border border-hairline bg-white py-1 pl-1 pr-3 text-xs font-semibold text-ink hover:border-accent hover:text-accent">
-        <span className="flex h-6 w-6 items-center justify-center rounded-full bg-accent text-white">
-          <svg viewBox="0 0 24 24" width="11" height="11" fill="currentColor"><path d="M7 4.5v15l12-7.5z" /></svg>
-        </span>
-        Recording
-      </button>
-    );
-  }
-  const src = `/api/v1/voice/dialer/recordings/${attemptId}?token=${encodeURIComponent(getAccessToken() || "")}`;
-  if (failed) {
-    return (
-      <a href={src} target="_blank" rel="noopener" className="text-xs font-semibold text-accent underline">
-        Open recording
-      </a>
-    );
-  }
-  return <audio controls autoPlay src={src} onError={() => setFailed(true)} className="h-8 w-56 max-w-full" />;
 }
 
 type Convo = {

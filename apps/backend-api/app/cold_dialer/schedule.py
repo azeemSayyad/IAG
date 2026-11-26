@@ -133,21 +133,42 @@ def effective_ratio(lines_per_agent: float, abandon_pct: float, auto_adjust: boo
     return ratio
 
 
-def lines_target(agents_taking_calls: int, ratio: float, waiting: int, inbound_waiting: int = 0,
-                 max_lines: int = MAX_LINES) -> int:
+def lines_target(free_agents: int, ratio: float, waiting: int, inbound_waiting: int = 0,
+                 max_lines: int = MAX_LINES, predial: int = 0) -> int:
     """How many cold calls may be dialing at once right now.
 
-      nobody taking calls            -> 0
+    free_agents = on the line and free; predial = agents on a call whose call is
+    nearly over (predials()) — ONE line each (Stan, 2026-11-26).
+      nobody free or nearly free     -> 0
       a callback waiting  (rule 11)  -> 0 until the queue is empty
       2+ waiting          (rule 8)   -> 0
       1 waiting           (rule 10)  -> 1
-      0 waiting           (rule 1)   -> agents x ratio, at most 5"""
-    if agents_taking_calls <= 0 or inbound_waiting > 0 or waiting >= QUEUE_LIMIT:
+      0 waiting           (rule 1)   -> free x ratio + predial, at most 5"""
+    if (free_agents <= 0 and predial <= 0) or inbound_waiting > 0 or waiting >= QUEUE_LIMIT:
         return 0
     if waiting == 1:
         return 1
     cap = max(0, min(MAX_LINES, int(max_lines or MAX_LINES)))
-    return max(0, min(cap, math.ceil(agents_taking_calls * ratio)))
+    return max(0, min(cap, math.ceil(max(0, free_agents) * ratio) + max(0, predial)))
+
+
+# Pre-dial windows for an agent on a call, in minutes of talk time (Stan, 2026-11-26:
+# calls ~7-8 min, problem calls ~15; a client should wait 1-2 min at most).
+PREDIAL_AFTER_MIN = 5
+LONG_CALL_MIN = 7
+PROBLEM_PREDIAL_MIN = 13
+LONG_CALL_ALERT_MIN = 20
+
+
+def predials(talk_seconds: float, after_min: int = PREDIAL_AFTER_MIN, long_min: int = LONG_CALL_MIN,
+             problem_min: int = PROBLEM_PREDIAL_MIN) -> bool:
+    """Is this call nearly over, so one line may already ring for the agent?
+      0 - 5 min   no   (just started)
+      5 - 7 min   yes  (a normal call ends ~7-8)
+      7 - 13 min  no   (a problem call, ends ~15)
+      13 min +    yes"""
+    m = max(0.0, float(talk_seconds)) / 60
+    return after_min <= m < long_min or m >= problem_min
 
 
 def ringing_allowed(waiting: int) -> int | None:

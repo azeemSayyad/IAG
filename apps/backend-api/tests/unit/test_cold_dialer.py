@@ -119,6 +119,20 @@ def env(monkeypatch):
     from app.voice_dialer import inbound as _inb
 
     monkeypatch.setattr(_inb, "_now", lambda: clock["now"])
+    # The queue-rule tests (holds, 2 waiting, races) use "ON_CALL" agents without a
+    # real call just to make answers wait; they keep counting those agents as free.
+    # The pre-dial / disposition tests switch this off (pacing["busy_counts"] = False).
+    pacing = {"busy_counts": True}
+    real_capacity = engine.agent_capacity
+
+    def capacity(*a, **k):
+        r = real_capacity(*a, **k)
+        if pacing["busy_counts"]:
+            r["free"] += r["wrapup"]
+            r["wrapup"] = 0
+        return r
+
+    monkeypatch.setattr(engine, "agent_capacity", capacity)
 
     tenant = Tenant(name="cold-call-test")
     db.add(tenant)
@@ -150,7 +164,7 @@ def env(monkeypatch):
     db.flush()
     ns = SimpleNamespace(db=db, tenant=tid, agent=agent, upload=upload, settings=s, dialed=dialed,
                          hangups=hangups, transfers=transfers, clock=clock, engine=engine, calls=calls,
-                         real_caller_id=real_caller_id)
+                         real_caller_id=real_caller_id, pacing=pacing)
     try:
         yield ns
     finally:
@@ -1035,3 +1049,80 @@ def test_admin_sets_every_agent_at_once(env):
     assert len(after) == len(rows) and all(r["mode"] == "both" for r in after)
     with pytest.raises(ValueError):
         vs.assign_mode_all(env.db, env.tenant, str(boss.id), "nope")
+
+
+
+# ---- pre-dial timing for agents on a call (Stan, 2026-11-26) ---------------------------------
+
+def test_predial_windows_pure():
+    m = 60
+    assert not schedule.predials(4 * m)                     # just started
+    assert schedule.predials(5 * m) and schedule.predials(6.9 * m)   # normal call nearly over
+    assert not schedule.predials(7 * m) and not schedule.predials(12.9 * m)   # problem call
+    assert schedule.predials(13 * m) and schedule.predials(25 * m)
+    assert schedule.lines_target(0, 2.0, 0, predial=1) == 1          # one line per nearly-done agent
+    assert schedule.lines_target(1, 2.0, 0, predial=1) == 3
+    assert schedule.lines_target(0, 2.0, 0, predial=0) == 0
+
+
+def _on_call(env, user, minutes):
+    from app.models.sms import VoiceCallAttempt
+
+    t = env.clock["now"] - timedelta(minutes=minutes)
+    env.db.add(VoiceCallAttempt(tenant_id=env.tenant, phone_number="+13055559999", direction="outbound",
+                                status="CONNECTED", agent_user_id=user.id, created_at=t, answered_at=t,
+                                connected_at=t))
+    env.db.flush()
+
+
+def test_disposition_time_dials_nothing_then_dials_when_free(env):
+    env.pacing["busy_counts"] = False
+    u, a = env.agent("Amy", status="ON_CALL")             # hung up, still marking the disposition
+    env.upload(4)
+    env.engine.tick(env.db, env.tenant)
+    assert env.dialed == []
+    a.status = "AVAILABLE"                                 # disposition saved
+    env.db.flush()
+    env.engine.tick(env.db, env.tenant)
+    assert len(env.dialed) == 2                            # full lines again
+
+
+def test_agent_on_call_gets_one_line_only_near_the_end(env):
+    env.pacing["busy_counts"] = False
+    u, a = env.agent("Amy", status="ON_CALL")
+    env.upload(6)
+    _on_call(env, u, 2)                                    # 2 min in: nothing
+    env.engine.tick(env.db, env.tenant)
+    assert env.dialed == []
+    env.clock["now"] += timedelta(minutes=4)               # 6 min: one line
+    env.engine.tick(env.db, env.tenant)
+    assert len(env.dialed) == 1
+    for att in _cold_atts(env, ("DIALING",)):
+        _ev(env, att, "timeout")
+    env.clock["now"] += timedelta(minutes=3)               # 9 min: problem call -> nothing
+    env.engine.tick(env.db, env.tenant)
+    assert len(env.dialed) == 1
+    env.clock["now"] += timedelta(minutes=5)               # 14 min: one line again
+    env.engine.tick(env.db, env.tenant)
+    assert len(env.dialed) == 2
+
+
+def test_long_call_alert_never_touches_the_call(env):
+    from app.models.sms import VoiceCallAttempt
+
+    env.pacing["busy_counts"] = False
+    u, a = env.agent("Amy", status="ON_CALL")
+    _on_call(env, u, 21)
+    cap = env.engine.agent_capacity(env.db, env.tenant)
+    assert cap["on_call"] == 1 and cap["long_calls"][0]["minutes"] == 21
+    env.engine.tick(env.db, env.tenant)
+    assert env.hangups == [] and env.db.query(VoiceCallAttempt).filter(
+        VoiceCallAttempt.agent_user_id == u.id, VoiceCallAttempt.status == "CONNECTED").count() == 1
+
+
+def test_call_timing_settings_must_go_up(env):
+    with pytest.raises(ValueError):
+        env.engine.update_settings(env.db, env.tenant, {"predial_after_min": 8, "long_call_min": 7})
+    out = env.engine.update_settings(env.db, env.tenant, {"predial_after_min": 4, "long_call_min": 6,
+                                                          "problem_predial_min": 12, "long_call_alert_min": 25})
+    assert (out["predial_after_min"], out["long_call_min"], out["problem_predial_min"], out["long_call_alert_min"]) == (4, 6, 12, 25)

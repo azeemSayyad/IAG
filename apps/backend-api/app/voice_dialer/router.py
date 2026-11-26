@@ -585,8 +585,8 @@ def dialer_recording(
     db: Session = Depends(get_db),
     user: User = Depends(_user_from_header_or_query),
 ):
-    """Play a call's recording. Managers/admins: any call; an agent: only
-    calls they took."""
+    """Play a call's recording (?download=1 saves it as a file). Managers/admins:
+    any call; an agent: only calls they took."""
     att = service.find_attempt(db, attempt_id, None)
     if att is None or str(att.tenant_id) != str(user.tenant_id):
         raise HTTPException(status_code=404, detail="Recording not found")
@@ -598,7 +598,11 @@ def dialer_recording(
         raise HTTPException(status_code=404, detail=str(exc))
     if kind == "url":
         return RedirectResponse(payload)
-    return _audio_response(request, payload, ctype, f"call-{attempt_id}")
+    resp = _audio_response(request, payload, ctype, f"call-{attempt_id}")
+    if request.query_params.get("download") == "1":
+        ext = "wav" if "wav" in ctype else "mp3"
+        resp.headers["Content-Disposition"] = f'attachment; filename="call-{attempt_id}.{ext}"'
+    return resp
 
 
 def _audio_response(request: Request, data: bytes, ctype: str, name: str) -> Response:

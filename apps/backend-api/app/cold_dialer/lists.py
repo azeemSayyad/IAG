@@ -238,7 +238,43 @@ def remove(db: Session, tenant_id: str, list_id: str) -> dict:
 
 # ---- leads -----------------------------------------------------------------------------
 
-def lead_dict(l: ColdLead, list_name: str | None = None) -> dict:
+RECORDING_WAIT = timedelta(minutes=10)   # a talked call without a recording yet shows "Saving…"
+
+
+def _recordings(db: Session, lead_ids: list) -> dict:
+    """{cold_lead_id: [talked calls, newest first]} with each call's recording state."""
+    from app.models.user import User
+
+    out: dict = {}
+    if not lead_ids:
+        return out
+    rows = (
+        db.query(VoiceCallAttempt, User.first_name, User.last_name)
+        .outerjoin(User, User.id == VoiceCallAttempt.agent_user_id)
+        .filter(VoiceCallAttempt.cold_lead_id.in_(lead_ids),
+                (VoiceCallAttempt.recording_id.isnot(None)) | (VoiceCallAttempt.connected_at.isnot(None)))
+        .order_by(VoiceCallAttempt.created_at.desc())
+        .all()
+    )
+    now = _now()
+    for a, fn, ln in rows:
+        if a.recording_id:
+            state = "stored"
+        elif a.status == "CONNECTED":
+            state = None                 # still talking
+        elif a.ended_at and now - a.ended_at < RECORDING_WAIT:
+            state = "pending"
+        else:
+            state = "failed"
+        out.setdefault(str(a.cold_lead_id), []).append({
+            "attempt_id": str(a.id), "at": _iso(a.connected_at or a.created_at), "recording": state,
+            "agent_name": f"{fn or ''} {ln or ''}".strip() or None,
+            "duration_seconds": a.duration_seconds, "direction": a.direction,
+        })
+    return out
+
+
+def lead_dict(l: ColdLead, list_name: str | None = None, calls: list | None = None) -> dict:
     return {
         "id": str(l.id),
         "list_id": str(l.list_id),
@@ -258,6 +294,7 @@ def lead_dict(l: ColdLead, list_name: str | None = None) -> dict:
         "recycled_at": _iso(l.recycled_at),
         "callback_choice": l.callback_choice,
         "callback_consent_at": _iso(l.callback_consent_at),
+        "calls": calls or [],              # talked calls + their recordings
     }
 
 
@@ -275,7 +312,8 @@ def leads(db: Session, tenant_id: str, status: str | None = None, list_id: str |
     total = q.count()
     rows = (q.order_by(ColdLead.last_dial_at.desc().nullslast(), ColdLead.row_no.asc())
             .offset(max(0, offset)).limit(max(1, min(limit, 500))).all())
-    return {"total": total, "items": [lead_dict(l, n) for l, n in rows]}
+    calls = _recordings(db, [l.id for l, _ in rows])
+    return {"total": total, "items": [lead_dict(l, n, calls.get(str(l.id))) for l, n in rows]}
 
 
 def restart_recycled(db: Session, tenant_id: str, lead_ids: list[str] | None = None, list_id: str | None = None) -> int:
@@ -300,6 +338,7 @@ def overview(db: Session, tenant_id: str, period: str = "today", date_from: str 
     s = engine.get_settings(db, tenant_id)
     waiting, inbound_waiting = engine.waiting_counts(db, tenant_id)
     staffed = engine.agents_taking_calls(db, tenant_id)
+    cap = engine.agent_capacity(db, tenant_id, s)
     worst = engine.worst_abandon_pct(db, tenant_id)
     ratio = schedule.effective_ratio(s.lines_per_agent, worst, bool(s.auto_adjust))
     flying = engine.cold_in_flight(db, tenant_id)
@@ -352,7 +391,9 @@ def overview(db: Session, tenant_id: str, period: str = "today", date_from: str 
             "inbound_waiting": inbound_waiting,
             "ringing": len(flying),
             "ratio": ratio,
-            "lines_target": schedule.lines_target(staffed, ratio, waiting, inbound_waiting, s.max_lines)
+            "capacity": {k: cap[k] for k in ("free", "predial", "on_call", "wrapup")},
+            "long_calls": cap["long_calls"],
+            "lines_target": schedule.lines_target(cap["free"], ratio, waiting, inbound_waiting, s.max_lines, cap["predial"])
                             if s.enabled else 0,
             "worst_abandon_pct": worst,
             # Online agents the Power Dialer can use (put on Power Dialer / Both by an admin)

@@ -77,6 +77,10 @@ def settings_dict(s: ColdDialerSettings) -> dict:
         "dials_per_day": schedule.dials_per_day(s.dials_per_day),
         "number_daily_cap": int(s.number_daily_cap or schedule.NUMBER_CAP_DEFAULT),
         "warmup": bool(s.warmup if s.warmup is not None else True),
+        "predial_after_min": int(s.predial_after_min or schedule.PREDIAL_AFTER_MIN),
+        "long_call_min": int(s.long_call_min or schedule.LONG_CALL_MIN),
+        "problem_predial_min": int(s.problem_predial_min or schedule.PROBLEM_PREDIAL_MIN),
+        "long_call_alert_min": int(s.long_call_alert_min or schedule.LONG_CALL_ALERT_MIN),
     }
 
 
@@ -95,6 +99,8 @@ def update_settings(db: Session, tenant_id, data: dict) -> dict:
         except (TypeError, ValueError):
             pass
 
+    new: dict = {}
+
     def clamp(v, lo, hi, cast):
         try:
             return max(lo, min(hi, cast(v)))
@@ -104,11 +110,18 @@ def update_settings(db: Session, tenant_id, data: dict) -> dict:
     for key, lo, hi, cast in (("lines_per_agent", 1.0, 5.0, float),
                               ("max_lines", 1, schedule.MAX_LINES, int),
                               ("ring_seconds", 15, 45, int),
-                              ("number_daily_cap", schedule.NUMBER_CAP_MIN, schedule.NUMBER_CAP_MAX, int)):
+                              ("number_daily_cap", schedule.NUMBER_CAP_MIN, schedule.NUMBER_CAP_MAX, int),
+                              ("predial_after_min", 1, 60, int), ("long_call_min", 1, 60, int),
+                              ("problem_predial_min", 1, 90, int), ("long_call_alert_min", 1, 120, int)):
         if key in data:
             v = clamp(data[key], lo, hi, cast)
             if v is not None:
-                setattr(s, key, v)
+                new[key] = v
+    t = {**settings_dict(s), **new}
+    if not (t["predial_after_min"] < t["long_call_min"] < t["problem_predial_min"]):
+        raise ValueError("Call timing must go up: pre-dial at < long call at < problem pre-dial at.")
+    for key, v in new.items():
+        setattr(s, key, v)
     db.commit()
     return settings_dict(s)
 
@@ -284,6 +297,62 @@ def agents_taking_calls(db: Session, tenant_id) -> int:
     )
 
 
+def agent_capacity(db: Session, tenant_id, s: ColdDialerSettings | None = None,
+                   now: datetime | None = None) -> dict:
+    """Power Dialer agents by what they can take right now (Stan, 2026-11-26):
+      free     — line open, not on a call, no lead to finish -> full lines
+      predial  — on a call that is nearly over (schedule.predials) -> ONE line
+      on_call  — every agent on a live call (predial ones included)
+      wrapup   — hung up, still marking the disposition -> nothing until it's saved
+    long_calls: agents on one call for long_call_alert_min+ (shown, never cut)."""
+    from app.core.active_agents import active_user_clause
+    from app.models.user import User
+
+    s = s or get_settings(db, tenant_id)
+    now = now or _now()
+    rows = (
+        db.query(SmsQueueAgent, User)
+        .join(User, User.id == SmsQueueAgent.user_id)
+        .filter(
+            SmsQueueAgent.tenant_id == tenant_id,
+            SmsQueueAgent.status.in_(("AVAILABLE", "ON_CALL")),
+            SmsQueueAgent.voice_ready.is_(True),
+            SmsQueueAgent.voice_mode.in_(("cold", "both")),
+            SmsQueueAgent.voice_leg_uuid.isnot(None),
+            func.lower(func.coalesce(User.role, "")).notin_(qs.ADMIN_ROLES),
+            active_user_clause(),
+        )
+        .all()
+    )
+    live = {}
+    if rows:
+        for att in (db.query(VoiceCallAttempt)
+                    .filter(VoiceCallAttempt.tenant_id == tenant_id, VoiceCallAttempt.status == "CONNECTED",
+                            VoiceCallAttempt.agent_user_id.in_([a.user_id for a, _ in rows]))
+                    .all()):
+            live[att.agent_user_id] = att
+    t = settings_dict(s)
+    out = {"total": len(rows), "free": 0, "predial": 0, "on_call": 0, "wrapup": 0, "long_calls": []}
+    for agent, u in rows:
+        call = live.get(agent.user_id)
+        if call is not None:
+            out["on_call"] += 1
+            talk = (now - (call.connected_at or call.answered_at or call.created_at)).total_seconds()
+            if schedule.predials(talk, t["predial_after_min"], t["long_call_min"], t["problem_predial_min"]):
+                out["predial"] += 1
+            if talk >= t["long_call_alert_min"] * 60:
+                out["long_calls"].append({
+                    "user_id": str(agent.user_id),
+                    "name": f"{u.first_name or ''} {u.last_name or ''}".strip() or u.email,
+                    "minutes": int(talk // 60),
+                })
+        elif agent.current_lead_id or agent.status == "ON_CALL":
+            out["wrapup"] += 1        # hung up, finishing the lead (disposition)
+        else:
+            out["free"] += 1
+    return out
+
+
 def list_abandon(db: Session, tenant_id, list_ids: list | None = None, days: int = STATS_DAYS) -> dict:
     """{list_id: (answered by a person, abandoned)} over the last `days` days.
     Abandoned = a person answered and never reached an agent (hung up while
@@ -357,9 +426,9 @@ def _tick(db: Session, tenant_id: str) -> list[dict]:
         db.commit()
         return events
 
-    staffed = agents_taking_calls(db, tenant_id)
+    cap = agent_capacity(db, tenant_id, s)
     ratio = schedule.effective_ratio(s.lines_per_agent, worst_abandon_pct(db, tenant_id), bool(s.auto_adjust))
-    target = schedule.lines_target(staffed, ratio, waiting, inbound_waiting, s.max_lines)
+    target = schedule.lines_target(cap["free"], ratio, waiting, inbound_waiting, s.max_lines, cap["predial"])
     flying = cold_in_flight(db, tenant_id)
     room = min(target - len(flying), _max_per_tick())
     if room <= 0:
