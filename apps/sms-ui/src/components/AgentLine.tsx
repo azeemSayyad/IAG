@@ -44,6 +44,9 @@ type Card = {
   notes: string | null;
   details?: DetailField[];
   call: CallInfo;
+  /** Seconds until the card may show — dialed calls wait 3 s so voicemails
+      (dropped by detection) never pop (Stan, 2026-11-30). */
+  card_in?: number;
 };
 type DialerState = {
   enabled: boolean;
@@ -101,6 +104,15 @@ export default function AgentLine() {
   const agentHungUp = useRef<string | null>(null);
   const dsRef = useRef<DialerState | null>(null);
   dsRef.current = ds;
+  // A dialed call waiting out its first seconds (card not shown yet).
+  const [waitingId, setWaitingId] = useState<string | null>(null);
+  const waitTimer = useRef<{ id: string; t: ReturnType<typeof setTimeout> } | null>(null);
+  function cancelWait() {
+    if (waitTimer.current) clearTimeout(waitTimer.current.t);
+    waitTimer.current = null;
+    setWaitingId(null);
+  }
+  useEffect(() => () => { if (waitTimer.current) clearTimeout(waitTimer.current.t); }, []);
 
   function leadHungUp(id: string | undefined) {
     if (!id || !seenLive.current.has(id) || alerted.current.has(id)) return;
@@ -140,8 +152,16 @@ export default function AgentLine() {
     const evts = ["voice:line", "voice:manual", "voice:ended", "sms:lead_accepted", "sms:lead_dispositioned", "sms:queue_updated"];
     const onEnded = (d: { reason?: string; attempt_id?: string }) => {
       if (d?.reason === "voicemail") {
+        if (waitTimer.current && (!d.attempt_id || waitTimer.current.id === d.attempt_id)) {
+          cancelWait();   // voicemail before the card showed: the agent never knew — next call
+          return;
+        }
         setPop(null);
         setDropped("It was voicemail — the call was dropped. You're back on the line.");
+      } else if (waitTimer.current && waitTimer.current.id === d?.attempt_id) {
+        const id = waitTimer.current.id;
+        cancelWait();
+        hungUpEarly(id);
       } else {
         leadHungUp(d?.attempt_id);
       }
@@ -176,6 +196,30 @@ export default function AgentLine() {
       /* storage blocked */
     }
     if (seen === key) return;
+    if ((card.card_in ?? 0) > 0) {
+      // Wait out the first seconds, then pop only if it's still a live call.
+      if (waitTimer.current?.id === key) return;
+      if (waitTimer.current) clearTimeout(waitTimer.current.t);
+      setWaitingId(key);
+      waitTimer.current = {
+        id: key,
+        t: setTimeout(async () => {
+          waitTimer.current = null;
+          try {
+            const fresh = await api<DialerState>("/voice/dialer/state");
+            setDs(fresh);
+            const c = fresh.call;
+            if (c && c.call?.id === key && c.call.status === "CONNECTED") showPop({ ...c, card_in: 0 });
+            else if (c && c.call?.id === key) hungUpEarly(key);
+          } catch {
+            /* the poll pops it */
+          } finally {
+            setWaitingId((w) => (w === key ? null : w));
+          }
+        }, (card.card_in ?? 0) * 1000 + 150),
+      };
+      return;
+    }
     try {
       sessionStorage.setItem(SHOWN_KEY, key);
     } catch {
@@ -183,7 +227,17 @@ export default function AgentLine() {
     }
     leadOfferedSound();
     setPop(card);
+    window.dispatchEvent(new Event("voice:card"));   // Lead Manager shows the lead now
     // Lead Manager opens behind the popup — closing it lands on the lead.
+    if (!location.hash.startsWith("#/queue")) location.hash = "#/queue";
+  }
+
+  // A person who hung up inside the first seconds: still the agent's lead to
+  // mark, so Lead Manager + the "Lead disconnected" banner show it.
+  function hungUpEarly(id: string) {
+    seenLive.current.add(id);
+    leadHungUp(id);
+    window.dispatchEvent(new Event("voice:card"));
     if (!location.hash.startsWith("#/queue")) location.hash = "#/queue";
   }
 
@@ -194,6 +248,7 @@ export default function AgentLine() {
 
   // Poll fallback for the drop: the popped call is no longer this agent's.
   useEffect(() => {
+    if (waitTimer.current && (!ds?.call || ds.call.call?.id !== waitTimer.current.id)) cancelWait();  // gone quietly
     if (!pop || !ds) return;
     if (!ds.call || ds.call.call?.id !== pop.call?.id) {
       setPop(null);
@@ -215,6 +270,9 @@ export default function AgentLine() {
     if (c && c.call?.status === "CONNECTED") {
       seenLive.current.add(c.call.id);
       showPop(c);
+    } else if (c && c.call?.status === "COMPLETED" && waitTimer.current?.id === c.call.id) {
+      cancelWait();
+      hungUpEarly(c.call.id);
     } else if (c && c.call?.status === "COMPLETED") {
       leadHungUp(c.call.id);
     }
@@ -246,7 +304,7 @@ export default function AgentLine() {
     }
   }, [wantLine, line, ds, admin]);
 
-  const live = ds?.call && ds.call.call?.status === "CONNECTED" ? ds.call : null;
+  const live = ds?.call && ds.call.call?.status === "CONNECTED" && ds.call.call.id !== waitingId ? ds.call : null;
 
   // The headset line is ONE browser call that stays open across many clients,
   // so a Mute pressed on one client would silently carry on to the next (seen

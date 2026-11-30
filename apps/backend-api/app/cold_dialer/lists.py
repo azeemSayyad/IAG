@@ -11,6 +11,7 @@ A list dials only while its national Do-Not-Call check is at most 31 days old
 from __future__ import annotations
 
 import re
+import uuid
 from datetime import date, datetime, timedelta, timezone
 
 from sqlalchemy import func
@@ -72,9 +73,49 @@ def _iso(d) -> str | None:
 
 # ---- upload ----------------------------------------------------------------------------
 
+def clean_agent_ids(db: Session, tenant_id: str, ids) -> list[str] | None:
+    """Users of this tenant from `ids` (any order, duplicates dropped). Empty /
+    None = every Power Dialer agent (returned as None)."""
+    from app.models.user import User
+
+    want = []
+    for x in ids or []:
+        try:
+            u = str(uuid.UUID(str(x)))
+        except ValueError:
+            raise ValueError("Unknown agent.")
+        if u not in want:
+            want.append(u)
+    if not want:
+        return None
+    found = {str(u) for (u,) in db.query(User.id).filter(User.tenant_id == tenant_id, User.id.in_(want)).all()}
+    if len(found) != len(want):
+        raise ValueError("Unknown agent.")
+    return want
+
+
+def set_agents(db: Session, tenant_id: str, list_id: str, ids) -> dict:
+    """Who takes this list's calls (Stan, 2026-11-30). Applies at once: the next
+    dial and the next answered call follow it."""
+    lst = _get(db, tenant_id, list_id)
+    lst.agent_ids = clean_agent_ids(db, tenant_id, ids)
+    db.commit()
+    return list_dict(db, lst)
+
+
+def _agent_names(db: Session, ids: set[str]) -> dict[str, str]:
+    from app.models.user import User
+
+    if not ids:
+        return {}
+    return {str(u.id): (f"{u.first_name or ''} {u.last_name or ''}".strip() or u.email)
+            for u in db.query(User).filter(User.id.in_(list(ids))).all()}
+
+
 def upload(db: Session, tenant_id: str, content: str, name: str, user_id: str | None,
-           dnc_checked_on: date | str | None = None) -> dict:
+           dnc_checked_on: date | str | None = None, agent_ids=None, medicare_ok: bool = False) -> dict:
     checked = _check_dnc_day(parse_day(dnc_checked_on))
+    agents = clean_agent_ids(db, tenant_id, agent_ids)
     headers, rows = pool_ingest.parse_csv(content)
     if not headers:
         raise ValueError("The file has no header row.")
@@ -94,7 +135,8 @@ def upload(db: Session, tenant_id: str, content: str, name: str, user_id: str | 
         .all()
     }
     lst = ColdList(tenant_id=tenant_id, name=(name or "list.csv").strip()[:255], uploaded_by=user_id,
-                   total_rows=len(rows), dnc_checked_on=checked)
+                   total_rows=len(rows), dnc_checked_on=checked, agent_ids=agents,
+                   medicare_ok=bool(medicare_ok))
     db.add(lst)
     db.flush()
 
@@ -115,7 +157,7 @@ def upload(db: Session, tenant_id: str, content: str, name: str, user_id: str | 
         if replies.last10(phone) in dnc_last10:
             dnc_n += 1
             continue
-        if is_medicare(row):
+        if is_medicare(row) and not medicare_ok:   # CMS: only with permission to contact
             medicare += 1
             continue
         seen.add(phone)
@@ -160,7 +202,13 @@ def _counts(db: Session, list_ids: list) -> dict:
     return out
 
 
-def list_dict(db: Session, lst: ColdList, counts: dict | None = None, abandon: dict | None = None) -> dict:
+def list_dict(db: Session, lst: ColdList, counts: dict | None = None, abandon: dict | None = None,
+              names: dict | None = None, taking: set | None = None) -> dict:
+    who = engine.list_agent_set(lst)
+    if names is None:
+        names = _agent_names(db, who or set())
+    if taking is None:
+        taking = set(engine.agent_capacity(db, lst.tenant_id)["agents"])
     c = (counts if counts is not None else _counts(db, [lst.id])).get(str(lst.id), {})
     answered, abandoned = (abandon if abandon is not None else engine.list_abandon(db, lst.tenant_id, [lst.id])).get(
         str(lst.id), (0, 0))
@@ -181,6 +229,12 @@ def list_dict(db: Session, lst: ColdList, counts: dict | None = None, abandon: d
         "answered_30d": answered,
         "abandoned_30d": abandoned,
         "abandon_pct_30d": schedule.abandon_pct(answered, abandoned),
+        # Agents who take this list's calls (None = every Power Dialer agent) and
+        # how many of them are on the Dialer now (0 = the list waits).
+        "agents": None if who is None else [{"user_id": u, "name": names.get(u, "Removed user")}
+                                             for u in (lst.agent_ids or [])],
+        "agents_online": len(taking) if who is None else len(who & taking),
+        "medicare_ok": bool(lst.medicare_ok),
     }
 
 
@@ -194,7 +248,9 @@ def all_lists(db: Session, tenant_id: str) -> list[dict]:
     ids = [r.id for r in rows]
     counts = _counts(db, ids)
     abandon = engine.list_abandon(db, tenant_id, ids) if ids else {}
-    return [list_dict(db, r, counts, abandon) for r in rows]
+    names = _agent_names(db, {str(u) for r in rows for u in (r.agent_ids or [])})
+    taking = set(engine.agent_capacity(db, tenant_id)["agents"]) if rows else set()
+    return [list_dict(db, r, counts, abandon, names, taking) for r in rows]
 
 
 def _get(db: Session, tenant_id: str, list_id: str) -> ColdList:

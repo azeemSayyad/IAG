@@ -226,6 +226,7 @@ def on_answer(db: Session, att: VoiceCallAttempt, leg: str) -> tuple[list[dict],
 
     # Rule 5: a free agent -> put through now.
     agent = service._claim_agent(db, tenant_id, lead, mode="cold",   # only agents who chose Cold calls
+                                 allowed=engine.allowed_agents(db, att.cold_lead_id),   # and this list's agents
                                  prefer_user_id=inbound.owner_for(db, tenant_id, att.phone_number))
     if agent is not None:
         att.cold_waited = False

@@ -39,6 +39,11 @@ class ColdList(Base):
     # National Do-Not-Call scrub (FTC: at most 31 days old when we call). NULL = not
     # checked -> the list doesn't dial (schedule.dnc_fresh).
     dnc_checked_on = Column(Date, nullable=True)
+    # Agents who take this list's calls (user id strings). NULL / [] = every
+    # Power Dialer agent. Stan 2026-11-30: Medicare agents get Medicare lists only…
+    agent_ids = Column(JSONB, nullable=True)
+    # Uploader confirmed permission to contact -> Medicare rows kept (CMS).
+    medicare_ok = Column(Boolean, nullable=False, default=False)
     created_at = Column(DateTime(timezone=True), nullable=False, default=_now)
     deleted_at = Column(DateTime(timezone=True), nullable=True)
 

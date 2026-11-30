@@ -332,14 +332,18 @@ def agent_capacity(db: Session, tenant_id, s: ColdDialerSettings | None = None,
                     .all()):
             live[att.agent_user_id] = att
     t = settings_dict(s)
-    out = {"total": len(rows), "free": 0, "predial": 0, "on_call": 0, "wrapup": 0, "long_calls": []}
+    out = {"total": len(rows), "free": 0, "predial": 0, "on_call": 0, "wrapup": 0, "long_calls": [],
+           "agents": {}}    # user id -> free | predial | busy | wrapup (per-list pacing)
     for agent, u in rows:
         call = live.get(agent.user_id)
+        uid = str(agent.user_id)
         if call is not None:
             out["on_call"] += 1
+            out["agents"][uid] = "busy"
             talk = (now - (call.connected_at or call.answered_at or call.created_at)).total_seconds()
             if schedule.predials(talk, t["predial_after_min"], t["long_call_min"], t["problem_predial_min"]):
                 out["predial"] += 1
+                out["agents"][uid] = "predial"
             if talk >= t["long_call_alert_min"] * 60:
                 out["long_calls"].append({
                     "user_id": str(agent.user_id),
@@ -348,9 +352,47 @@ def agent_capacity(db: Session, tenant_id, s: ColdDialerSettings | None = None,
                 })
         elif agent.current_lead_id or agent.status == "ON_CALL":
             out["wrapup"] += 1        # hung up, finishing the lead (disposition)
+            out["agents"][uid] = "wrapup"
         else:
             out["free"] += 1
+            out["agents"][uid] = "free"
     return out
+
+
+# ---- agents per list (Stan, 2026-11-30: Medicare agents -> Medicare lists, ACA -> ACA) ----
+
+def list_agent_set(cl: ColdList | None) -> set[str] | None:
+    """The agents who take this list's calls; None = every Power Dialer agent."""
+    ids = getattr(cl, "agent_ids", None) if cl is not None else None
+    return {str(x) for x in ids} if ids else None
+
+
+def allowed_agents(db: Session, cold_lead_id) -> set[str] | None:
+    """Agents allowed to take a call with this cold lead (None = anyone)."""
+    if not cold_lead_id:
+        return None
+    cl = (db.query(ColdList).join(ColdLead, ColdLead.list_id == ColdList.id)
+          .filter(ColdLead.id == cold_lead_id).first())
+    return list_agent_set(cl)
+
+
+class AgentBudget:
+    """Lines each Power Dialer agent can still cover this tick (free = the
+    lines-per-agent ratio, about to finish a call = 1). A lead is dialed only when an
+    agent of ITS list has room, so a list whose agents are all busy waits."""
+
+    def __init__(self, kinds: dict[str, str], ratio: float, restricted: list[set[str]]):
+        self.left = {u: (ratio if k == "free" else 1.0 if k == "predial" else 0.0) for u, k in kinds.items()}
+        # Agents named on fewer lists are spent last by "all agents" lists.
+        self.named = {u: sum(1 for r in restricted if u in r) for u in kinds}
+
+    def take(self, allowed: set[str] | None) -> bool:
+        pool = [u for u, v in self.left.items() if v > 0 and (allowed is None or u in allowed)]
+        if not pool:
+            return False
+        u = max(pool, key=lambda x: (self.left[x], -self.named[x]) if allowed is None else (self.left[x], 0))
+        self.left[u] -= 1
+        return True
 
 
 def list_abandon(db: Session, tenant_id, list_ids: list | None = None, days: int = STATS_DAYS) -> dict:
@@ -439,7 +481,18 @@ def _tick(db: Session, tenant_id: str) -> list[dict]:
     if not vs._cps_slot(tenant_id):
         db.commit()
         return events
-    started = _dial_some(db, tenant_id, s, room, {a.phone_number for a in flying})
+    budget = None
+    lists = {str(cl.id): list_agent_set(cl) for cl in db.query(ColdList).filter(
+        ColdList.tenant_id == tenant_id, ColdList.deleted_at.is_(None)).all()}
+    if any(v is not None for v in lists.values()):
+        # Some lists have their own agents: pace each list on ITS agents.
+        budget = AgentBudget(cap["agents"], ratio, [v for v in lists.values() if v is not None])
+        if flying:
+            owner = dict(db.query(ColdLead.id, ColdLead.list_id)
+                         .filter(ColdLead.id.in_([a.cold_lead_id for a in flying])).all())
+            for a in flying:
+                budget.take(lists.get(str(owner.get(a.cold_lead_id))))
+    started = _dial_some(db, tenant_id, s, room, {a.phone_number for a in flying}, budget, lists)
     db.commit()
     if started:
         events.append(_evt("tenant", tenant_id, "cold:updated", {"reason": "dialing", "started": started}))
@@ -460,13 +513,15 @@ def _ignore_hours(tenant_id) -> bool:
     return simulator.get_ignore_hours(tenant_id)
 
 
-def _candidates(db: Session, tenant_id: str, now: datetime) -> list[ColdLead]:
+def _candidates(db: Session, tenant_id: str, now: datetime, list_ids: list | None = None) -> list[ColdLead]:
     from sqlalchemy import case
 
     today = today_et(now)
-
+    q = db.query(ColdLead)
+    if list_ids is not None:
+        q = q.filter(ColdLead.list_id.in_(list_ids))
     return (
-        db.query(ColdLead)
+        q
         .join(ColdList, ColdList.id == ColdLead.list_id)
         .filter(
             ColdLead.tenant_id == tenant_id,
@@ -546,13 +601,20 @@ def _busy_elsewhere(db: Session, tenant_id: str, phone: str) -> bool:
     return bool(lead and lead.source != "COLD" and lead.status in ("IN_PROGRESS", "ASSIGNED", "DIALING", "READY_TO_CALL"))
 
 
-def _dial_some(db: Session, tenant_id: str, s: ColdDialerSettings, room: int, busy_phones: set) -> int:
+def _dial_some(db: Session, tenant_id: str, s: ColdDialerSettings, room: int, busy_phones: set,
+               budget: "AgentBudget | None" = None, lists: dict | None = None) -> int:
     now = _now()
     ignore_hours = _ignore_hours(tenant_id)
     dials = schedule.dials_per_day(s.dials_per_day)
     book = NumberBook(db, s, now)
     started = 0
-    for lead in _candidates(db, tenant_id, now):
+    only = None
+    if budget is not None:   # only lists with an agent who can take a call now (else others starve)
+        only = [lid for lid, who in (lists or {}).items()
+                if any(v > 0 and (who is None or u in who) for u, v in budget.left.items())]
+        if not only:
+            return 0
+    for lead in _candidates(db, tenant_id, now, only):
         if started >= room:
             break
         phone = lead.phone_number
@@ -603,6 +665,8 @@ def _dial_some(db: Session, tenant_id: str, s: ColdDialerSettings, room: int, bu
             else:
                 logger.warning("cold dialer: no caller ID (set TELNYX_FROM_NUMBERS)")
             break
+        if budget is not None and not budget.take(lists.get(str(lead.list_id))):
+            continue
         claimed = (
             db.query(ColdLead)
             .filter(ColdLead.id == lead.id, ColdLead.status.in_(("READY", "CALLBACK")))

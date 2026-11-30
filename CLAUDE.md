@@ -98,6 +98,11 @@ pages, `prefs-extras.js` / `services/error-boundary.js` (injected links), and
   (see below).
 - **Calling:** only a live person is connected to a free agent who is "Ready for
   calls"; voicemail is dropped and retried. 8 am–8 pm client time, ≤3 tries / 24 h.
+- **Card waits 3 s** (Stan, 2026-11-30; Auto + Power Dialer, our dials only): `service.card_wait` /
+  `CARD_DELAY_SECONDS` — the screen pop (`AgentLine.tsx`) and Lead Manager's lead (`/sms/queue/current`
+  returns `card_in`) stay hidden for the first 3 s after the bridge; a voicemail dropped in that time
+  never shows (next dial goes on as usual). Machine detection must be on: Power Dialer always, the
+  Auto dialer only with `VOICE_MACHINE_DETECTION=true`.
 - **Remove campaign** (drawer, Done/Stopped): a sent campaign is only hidden
   (`text_campaigns.deleted_at`, migration 080) — texts kept for late replies + today's count.
 - **Stop** on a "Waiting to call" row (`POST /voice/dialer/waiting/{id}/stop`, `block` =
@@ -151,6 +156,13 @@ Manager on the Dialer when an admin put them on Power Dialer (or Both). Rules li
   offer (1 hour / 2 later today / 3 tomorrow am / 4 tomorrow pm); a key press = their
   authorization (`callback_choice`, `callback_consent_at`); CALLBACK leads are dialed
   before new sets. Abandoned = a person answered and never reached an agent.
+- **Agents per list** (Stan, 2026-11-30, migration 084 `cold_lists.agent_ids`; NULL = every Power
+  Dialer agent): chosen on upload (picker after choosing the file) or a list row's **Change**
+  (`POST /cold/lists/{id}/agents`). A list is dialed only while one of ITS agents has room
+  (`engine.AgentBudget`, used only when some list has agents set), and its answers / callbacks /
+  held callers go only to them (`_claim_agent(allowed=)`, `engine.allowed_agents`). The agent must
+  still be on Power Dialer or Both. `medicare_ok` (upload checkbox: permission to contact) keeps
+  Medicare rows.
 - Agent marks Voicemail on a cold call → back into its plan (`requeue_voicemail`).
 - Tests: `tests/unit/test_cold_dialer.py` (local Postgres, rolled back). Simulator works
   (start the API with blank TELNYX_* vars).

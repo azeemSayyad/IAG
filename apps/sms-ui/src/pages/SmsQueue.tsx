@@ -204,7 +204,7 @@ export default function SmsQueue() {
       if (!isAdmin()) await freshStart(); // fresh login → offline, so the mode chooser shows first
       const [s, c, m, st] = await Promise.all([
         api<Status>("/sms/queue/status"),
-        api<{ lead: Lead | null }>("/sms/queue/current"),
+        api<{ lead: Lead | null; card_in?: number }>("/sms/queue/current"),
         api<{ items: Lead[] }>("/sms/queue/my-leads?limit=25"),
         api<Stats>("/sms/queue/my-stats"),
       ]);
@@ -219,6 +219,9 @@ export default function SmsQueue() {
       }
       setStatus(nextStatus);
       setCurrent(c.lead);
+      // A dialed call's lead stays hidden for its first seconds (voicemails are
+      // dropped in that time) — look again the moment it may show.
+      if (c.card_in && c.card_in > 0) setTimeout(() => window.dispatchEvent(new Event("voice:card")), c.card_in * 1000 + 200);
       setMyLeads(m.items);
       setStats(st);
       if (c.lead && c.lead.status === "IN_PROGRESS") {
@@ -264,8 +267,10 @@ export default function SmsQueue() {
     s.on("sms:lead_assigned", onAssigned);
     s.on("sms:new_message", onMessage);
     plain.forEach((e) => s.on(e, nudge));
+    window.addEventListener("voice:card", nudge);
     return () => {
       clearInterval(id);
+      window.removeEventListener("voice:card", nudge);
       s.off("sms:lead_assigned", onAssigned);
       s.off("sms:new_message", onMessage);
       plain.forEach((e) => s.off(e, nudge));

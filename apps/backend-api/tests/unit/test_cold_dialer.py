@@ -1126,3 +1126,69 @@ def test_call_timing_settings_must_go_up(env):
     out = env.engine.update_settings(env.db, env.tenant, {"predial_after_min": 4, "long_call_min": 6,
                                                           "problem_predial_min": 12, "long_call_alert_min": 25})
     assert (out["predial_after_min"], out["long_call_min"], out["problem_predial_min"], out["long_call_alert_min"]) == (4, 6, 12, 25)
+
+
+# ---- agents per list (Stan, 2026-11-30: Medicare agents -> Medicare lists, ACA -> ACA) ----
+
+def _upload_for(env, who, n=4, start=0):
+    from app.cold_dialer import lists
+
+    rows = "\n".join(f"P{start + i},T,30555{start + 70000 + i},NY" for i in range(n))
+    return lists.upload(env.db, env.tenant, "First Name,Last Name,Phone,State\n" + rows, "x.csv", None,
+                        dnc_checked_on=ET_10AM.date(), agent_ids=[str(u.id) for u in who])
+
+
+def _list_of(env, att):
+    return str(_lead(env, att).list_id)
+
+
+def test_a_list_is_dialed_only_for_its_own_agents(env):
+    env.pacing["busy_counts"] = False
+    env.settings.lines_per_agent = 1.0
+    aca, _ = env.agent("Aca")
+    med, m = env.agent("Med", status="ON_CALL")          # finishing a lead: takes nothing now
+    med_list = _upload_for(env, [med], start=0)
+    aca_list = _upload_for(env, [aca], start=100)
+    env.engine.tick(env.db, env.tenant)
+    atts = _cold_atts(env, ("DIALING",))
+    assert len(atts) == 1 and _list_of(env, atts[0]) == aca_list["id"]   # older Medicare list waits
+    m.status = "AVAILABLE"
+    env.db.flush()
+    env.engine.tick(env.db, env.tenant)
+    atts = _cold_atts(env, ("DIALING",))
+    assert sorted(_list_of(env, a) for a in atts) == sorted([aca_list["id"], med_list["id"]])
+
+
+def test_an_answer_goes_only_to_the_lists_agents(env):
+    env.settings.lines_per_agent = 1.0
+    aca, _ = env.agent("Aca")
+    med, _ = env.agent("Med")
+    env.engine.tick(env.db, env.tenant)
+    _upload_for(env, [med], n=1)
+    env.engine.tick(env.db, env.tenant)
+    att = _cold_atts(env, ("DIALING",))[0]
+    env.calls.on_answer(env.db, att, att.call_uuid)
+    assert str(att.agent_user_id) == str(med.id)
+
+
+def test_list_agents_can_be_changed_and_cleared(env):
+    from app.cold_dialer import lists
+
+    aca, _ = env.agent("Aca")
+    med, _ = env.agent("Med")
+    out = _upload_for(env, [med], n=1)
+    assert [a["name"] for a in out["agents"]] == ["Med T"] and out["agents_online"] == 1
+    out = lists.set_agents(env.db, env.tenant, out["id"], [str(aca.id), str(med.id), str(aca.id)])
+    assert [a["user_id"] for a in out["agents"]] == [str(aca.id), str(med.id)]
+    out = lists.set_agents(env.db, env.tenant, out["id"], [])
+    assert out["agents"] is None and out["agents_online"] == 2          # every Power Dialer agent
+    with pytest.raises(ValueError):
+        lists.set_agents(env.db, env.tenant, out["id"], [str(uuid.uuid4())])
+
+
+def test_medicare_rows_kept_with_permission(env):
+    from app.cold_dialer import lists
+
+    csv = "Name,Phone,State,Plan\nAnn Lee,3055552101,NY,Medicare Advantage\nBob Ray,3055552102,NY,ACA\n"
+    out = lists.upload(env.db, env.tenant, csv, "m.csv", None, dnc_checked_on="2026-11-23", medicare_ok=True)
+    assert out["imported"] == 2 and out["skipped"]["medicare"] == 0 and out["medicare_ok"] is True

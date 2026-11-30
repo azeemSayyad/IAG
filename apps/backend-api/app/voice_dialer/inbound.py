@@ -449,6 +449,15 @@ def _unlock(db: Session, att: VoiceCallAttempt) -> None:
         db.commit()
 
 
+def _list_agents(db: Session, att: VoiceCallAttempt) -> set[str] | None:
+    """A Power Dialer person: only their list's agents take them (None = anyone)."""
+    if not att.cold_lead_id:
+        return None
+    from app.cold_dialer import engine as cold_engine
+
+    return cold_engine.allowed_agents(db, att.cold_lead_id)
+
+
 def _try_serve(db: Session, att: VoiceCallAttempt, s: VoiceDialerSettings, now: datetime,
                script_out: list | None) -> tuple[bool, list[dict]]:
     """Give a held caller to an agent if the rules allow one now."""
@@ -466,7 +475,7 @@ def _try_serve(db: Session, att: VoiceCallAttempt, s: VoiceDialerSettings, now: 
     if not _lock(db, att):
         return False, []
     agent = service._claim_agent(db, tenant_id, lead, prefer_user_id=owner, only_user_id=only,
-                                 mode=agent_mode(db, att))
+                                 mode=agent_mode(db, att), allowed=_list_agents(db, att))
     if agent is None:
         _unlock(db, att)
         return False, []
@@ -615,10 +624,13 @@ def on_call(db: Session, tenant_id, phone: str, to_raw: str | None, leg_uuid: st
         return nobody_script(s), []
 
     kind, who = route(db, tenant_id, phone)
+    allowed = _list_agents(db, att)
+    if allowed is not None and who and str(who) not in allowed:
+        kind, who = "claim", None    # their old agent no longer works this list
     if kind == "claim":
         pool = agent_mode(db, att)
-        agent = service._claim_agent(db, tenant_id, lead, only_user_id=who, mode=pool) if who else None
-        agent = agent or service._claim_agent(db, tenant_id, lead, mode=pool)
+        agent = service._claim_agent(db, tenant_id, lead, only_user_id=who, mode=pool, allowed=allowed) if who else None
+        agent = agent or service._claim_agent(db, tenant_id, lead, mode=pool, allowed=allowed)
         if agent is not None:
             script: list[dict] = []
             events = connect(db, att, lead, agent, script)

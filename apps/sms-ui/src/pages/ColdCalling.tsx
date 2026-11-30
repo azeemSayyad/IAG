@@ -23,7 +23,10 @@ type ListRow = {
   dnc_checked_on: string | null; dnc_ok: boolean; dnc_expires_on: string | null;
   leads: Record<"READY" | "DIALING" | "CALLBACK" | "REACHED" | "RECYCLED" | "DNC" | "REMOVED", number>;
   answered_30d: number; abandoned_30d: number; abandon_pct_30d: number;
+  /** Who takes this list's calls (null = every Power Dialer agent), and how many are on the Dialer now. */
+  agents: { user_id: string; name: string }[] | null; agents_online: number; medicare_ok: boolean;
 };
+type AgentOpt = { user_id: string; name: string; mode: "yes" | "cold" | "both"; on_dialer: boolean };
 type Overview = {
   settings: Settings;
   available: boolean;
@@ -189,6 +192,35 @@ function ListsPanel({ lists, reload, limitPct }: { lists: ListRow[]; reload: () 
   const [confirm, setConfirm] = useState<string | null>(null);
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [drag, setDrag] = useState(false);
+  // A chosen file waits here until its agents are picked (Stan, 2026-11-30).
+  const [pending, setPending] = useState<File | null>(null);
+  const [pickAgents, setPickAgents] = useState<string[] | null>(null);
+  const [medicareOk, setMedicareOk] = useState(false);
+  const [agents, setAgents] = useState<AgentOpt[]>([]);
+  useEffect(() => {
+    api<AgentOpt[]>("/voice/dialer/assignments").then(setAgents).catch(() => undefined);
+  }, [lists.length]);
+
+  function choose(file: File) {
+    setMsg(null);
+    setPending(file);
+    setPickAgents(null);
+    setMedicareOk(false);
+  }
+
+  async function setListAgents(id: string, ids: string[] | null) {
+    setBusy(true);
+    try {
+      await api(`/cold/lists/${id}/agents`, { method: "POST", body: JSON.stringify({ agent_ids: ids || [] }) });
+      reload();
+      return true;
+    } catch (e) {
+      setMsg({ ok: false, text: errText(e, "Couldn't change the list's agents.") });
+      return false;
+    } finally {
+      setBusy(false);
+    }
+  }
 
   async function upload(file: File) {
     setBusy(true);
@@ -197,10 +229,13 @@ function ListsPanel({ lists, reload, limitPct }: { lists: ListRow[]; reload: () 
       const fd = new FormData();
       fd.append("file", file);
       fd.append("name", file.name);
+      fd.append("agent_ids", (pickAgents || []).join(","));
+      if (medicareOk) fd.append("medicare_ok", "1");
       const res = await authedFetch("/cold/lists/upload", { method: "POST", body: fd });
       const body = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(body?.detail || "Upload failed");
       const r = body as ListRow;
+      setPending(null);
       const sk = r.skipped.duplicates + r.skipped.dnc + r.skipped.invalid + r.skipped.medicare;
       setMsg({ ok: true, text: `${r.name}: ${r.imported.toLocaleString()} added${sk ? ` · ${sk} skipped (${r.skipped.duplicates} duplicate, ${r.skipped.dnc} Do-Not-Call, ${r.skipped.medicare} Medicare, ${r.skipped.invalid} no phone)` : ""}${r.dnc_ok ? "" : " · enter its national DNC check date below to start dialing"}` });
       reload();
@@ -239,7 +274,7 @@ function ListsPanel({ lists, reload, limitPct }: { lists: ListRow[]; reload: () 
 
   const picker = (
     <input type="file" accept=".csv" className="hidden" disabled={busy}
-      onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; if (f) upload(f); }} />
+      onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; if (f) choose(f); }} />
   );
 
   return (
@@ -249,15 +284,37 @@ function ListsPanel({ lists, reload, limitPct }: { lists: ListRow[]; reload: () 
       </label>
     )}>
       {msg && <p className={`mb-2 rounded-lg px-3 py-1.5 text-xs ${msg.ok ? "bg-success/10 text-success" : "bg-danger/10 text-danger"}`}>{msg.text}</p>}
+      {pending && (
+        <div className="mb-3 rounded-xl border border-accent/25 bg-accent/5 px-3 py-2.5">
+          <div className="mb-2 flex items-center gap-2">
+            <Icon d={I.upload} className="h-3.5 w-3.5 text-accent" />
+            <span className="truncate text-sm font-semibold text-ink" title={pending.name}>{pending.name}</span>
+            <span className="text-[11px] text-ink-faint">— who takes these calls?</span>
+          </div>
+          <AgentPicker agents={agents} value={pickAgents} onChange={setPickAgents} />
+          <label className="mt-2 flex items-start gap-2 text-[11px] text-ink-muted">
+            <input type="checkbox" checked={medicareOk} onChange={(e) => setMedicareOk(e.target.checked)} className="mt-0.5" />
+            <span><b className="text-ink">Keep Medicare rows</b> — only if these people gave permission to be contacted.
+              Without it, Medicare rows are skipped (CMS bans cold calling Medicare).</span>
+          </label>
+          <div className="mt-2.5 flex justify-end gap-1.5">
+            <button onClick={() => setPending(null)} disabled={busy} className={btn}>Cancel</button>
+            <button onClick={() => upload(pending)} disabled={busy || (pickAgents !== null && pickAgents.length === 0)}
+              className="btn-glow rounded-lg px-3 py-1.5 text-xs font-bold text-white disabled:opacity-40">
+              {busy ? "Uploading…" : "Upload"}
+            </button>
+          </div>
+        </div>
+      )}
       {lists.length === 0 ? (
         <label
           onDragOver={(e) => { e.preventDefault(); setDrag(true); }} onDragLeave={() => setDrag(false)}
-          onDrop={(e) => { e.preventDefault(); setDrag(false); const f = e.dataTransfer.files?.[0]; if (f) upload(f); }}
+          onDrop={(e) => { e.preventDefault(); setDrag(false); const f = e.dataTransfer.files?.[0]; if (f) choose(f); }}
           className={`ddrop flex cursor-pointer items-center gap-3 rounded-xl px-4 py-4 ${drag ? "border-accent" : ""}`}>
           <span className="ddrop-icon grid h-9 w-9 place-items-center rounded-xl text-white"><Icon d={I.upload} /></span>
           <span>
             <span className="block text-sm font-semibold text-ink">{busy ? "Uploading…" : "Drop a CSV here or click to upload"}</span>
-            <span className="block text-xs text-ink-muted">Phone column required · name and State recommended · nobody is texted · Medicare rows are skipped · up to 20,000 rows</span>
+            <span className="block text-xs text-ink-muted">Phone column required · name and State recommended · nobody is texted · you choose its agents next · up to 20,000 rows</span>
           </span>
           {picker}
         </label>
@@ -310,6 +367,7 @@ function ListsPanel({ lists, reload, limitPct }: { lists: ListRow[]; reload: () 
                     <span className="text-ink-faint"> / {limitPct}%</span>
                   </span>
                 </div>
+                <ListAgentsRow l={l} agents={agents} busy={busy} onSave={(ids) => setListAgents(l.id, ids)} />
                 <DncRow l={l} busy={busy} onMark={(d) => markDnc(l.id, d)} />
               </li>
             );
@@ -317,6 +375,89 @@ function ListsPanel({ lists, reload, limitPct }: { lists: ListRow[]; reload: () 
         </ul>
       )}
     </Panel>
+  );
+}
+
+/** Agents for a list: "All agents" or any set of agents (one agent can be on many lists). */
+function AgentPicker({ agents, value, onChange }: {
+  agents: AgentOpt[]; value: string[] | null; onChange: (v: string[] | null) => void;
+}) {
+  const all = value === null;
+  const on = new Set(value || []);
+  const toggle = (id: string) => {
+    const next = new Set(on);
+    if (next.has(id)) next.delete(id); else next.add(id);
+    onChange(agents.filter((a) => next.has(a.user_id)).map((a) => a.user_id));
+  };
+  return (
+    <div>
+      <div className="dseg flex gap-0.5 rounded-lg p-0.5" role="radiogroup" aria-label="Agents for this list">
+        <button type="button" role="radio" aria-checked={all} onClick={() => onChange(null)}
+          className={`flex-1 rounded-md px-2 py-1 text-xs font-semibold ${all ? "dseg-on text-white" : "text-ink-muted hover:text-ink"}`}>
+          All agents
+        </button>
+        <button type="button" role="radio" aria-checked={!all} onClick={() => !all || onChange([])}
+          className={`flex-1 rounded-md px-2 py-1 text-xs font-semibold ${!all ? "dseg-on text-white" : "text-ink-muted hover:text-ink"}`}>
+          Choose agents{!all && on.size ? ` (${on.size})` : ""}
+        </button>
+      </div>
+      {!all && (
+        agents.length === 0 ? (
+          <p className="mt-1.5 text-[11px] text-ink-faint">No agents yet.</p>
+        ) : (
+          <ul className="mt-1.5 max-h-40 space-y-0.5 overflow-y-auto rounded-lg border border-hairline-soft bg-white/70 p-1">
+            {agents.map((a) => (
+              <li key={a.user_id}>
+                <label className="flex cursor-pointer items-center gap-2 rounded-md px-2 py-1 text-xs hover:bg-black/5">
+                  <input type="checkbox" checked={on.has(a.user_id)} onChange={() => toggle(a.user_id)} />
+                  <span className={`h-1.5 w-1.5 rounded-full ${a.on_dialer ? "bg-success" : "bg-black/20"}`} />
+                  <span className="truncate font-semibold text-ink">{a.name}</span>
+                  {a.mode === "yes" && (
+                    <span className="ml-auto text-[10px] text-pending" title="Set to Auto dialer only in Agents — change it to Power Dialer or Both for these calls">
+                      Auto dialer only
+                    </span>
+                  )}
+                </label>
+              </li>
+            ))}
+          </ul>
+        )
+      )}
+      {!all && on.size === 0 && <p className="mt-1 text-[11px] text-danger">Pick at least one agent.</p>}
+    </div>
+  );
+}
+
+function ListAgentsRow({ l, agents, busy, onSave }: {
+  l: ListRow; agents: AgentOpt[]; busy: boolean; onSave: (ids: string[] | null) => Promise<boolean>;
+}) {
+  const [edit, setEdit] = useState<string[] | null | undefined>(undefined);   // undefined = not editing
+  const names = l.agents ? l.agents.map((a) => a.name).join(", ") : "All Power Dialer agents";
+  const waiting = l.agents_online === 0;
+  if (edit === undefined) {
+    return (
+      <div className="mt-1.5 flex items-center gap-1.5 text-[11px] text-ink-muted">
+        <Icon d={I.users} className="h-3 w-3" />
+        <span className="min-w-0 truncate" title={names}>Agents: <b className="text-ink">{names}</b></span>
+        <span className={waiting ? "font-semibold text-pending" : "text-ink-faint"}
+          title={waiting ? "None of this list's agents is on the Dialer — the list waits" : "On the Dialer now"}>
+          · {waiting ? "no agents online — waiting" : `${l.agents_online} online`}
+        </span>
+        <button onClick={() => setEdit(l.agents ? l.agents.map((a) => a.user_id) : null)}
+          className="ml-1 font-semibold text-accent hover:underline">Change</button>
+      </div>
+    );
+  }
+  return (
+    <div className="mt-2 rounded-lg border border-accent/25 bg-accent/5 px-2.5 py-2">
+      <AgentPicker agents={agents} value={edit} onChange={setEdit} />
+      <div className="mt-2 flex justify-end gap-1.5">
+        <button onClick={() => setEdit(undefined)} disabled={busy} className={btn}>Cancel</button>
+        <button onClick={async () => { if (await onSave(edit)) setEdit(undefined); }}
+          disabled={busy || (edit !== null && edit.length === 0)}
+          className="btn-glow rounded-lg px-2.5 py-1 text-[11px] font-bold text-white disabled:opacity-40">Save</button>
+      </div>
+    </div>
   );
 }
 

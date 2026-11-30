@@ -5,6 +5,7 @@
   POST   /cold/lists/upload             CSV -> a new list (RUNNING: dialed as soon as it's on)
   POST   /cold/lists/{id}/pause|resume
   POST   /cold/lists/{id}/dnc-check     {date}: checked against the national DNC list (dials 31 days)
+  POST   /cold/lists/{id}/agents        {agent_ids}: who takes this list's calls ([] = every agent)
   POST   /cold/numbers/rest             {number, days}: rest a caller ID (0 = use it again)
   DELETE /cold/lists/{id}               stop it for good
   GET    /cold/leads?status=&list_id=   the people on the lists (RECYCLED = the recycle queue)
@@ -63,6 +64,7 @@ async def settings(data: dict = Body(...), db: Session = Depends(get_db),
 
 @router.post("/lists/upload")
 async def upload(file: UploadFile = File(...), name: str = Form(""), dnc_checked_on: str = Form(""),
+                 agent_ids: str = Form(""), medicare_ok: str = Form(""),
                  db: Session = Depends(get_db),
                  tenant_id: str = Depends(get_tenant_id), user: User = Depends(_require_owner)):
     if not (file.filename or "").lower().endswith(".csv"):
@@ -76,7 +78,8 @@ async def upload(file: UploadFile = File(...), name: str = Form(""), dnc_checked
         raise HTTPException(status_code=400, detail="File must be UTF-8 encoded")
     try:
         return await _run(lists.upload, db, tenant_id, content, name or file.filename or "list.csv", str(user.id),
-                          dnc_checked_on or None)
+                          dnc_checked_on or None, [x for x in agent_ids.split(",") if x.strip()],
+                          medicare_ok.lower() in ("1", "true", "yes", "on"))
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
@@ -86,6 +89,18 @@ async def dnc_check(list_id: str, data: dict = Body(default={}), db: Session = D
                     tenant_id: str = Depends(get_tenant_id), _u: User = Depends(_require_owner)):
     try:
         return await _run(lists.mark_dnc_checked, db, tenant_id, list_id, data.get("date"))
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.post("/lists/{list_id}/agents")
+async def list_agents(list_id: str, data: dict = Body(default={}), db: Session = Depends(get_db),
+                      tenant_id: str = Depends(get_tenant_id), _u: User = Depends(_require_owner)):
+    """{"agent_ids": [...]} — who takes this list's calls; [] = every Power Dialer agent."""
+    try:
+        return await _run(lists.set_agents, db, tenant_id, list_id, data.get("agent_ids") or [])
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
     except ValueError as exc:

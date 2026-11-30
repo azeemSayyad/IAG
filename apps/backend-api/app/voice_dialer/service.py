@@ -66,6 +66,10 @@ _recording_checked: dict[str, float] = {}
 # overnight YES replies all due at 8 am) can't trip it. Raise both together.
 MAX_CALLS_PER_TICK = 3
 DETECT_GRACE_SECONDS = 6      # answered but no machine verdict yet -> treat as human (speed wins)
+# Stan, 2026-11-30: a dialed call's lead card shows only 3 s after it is put
+# through — machine detection drops most voicemails inside that time, so the
+# agent never sees a card for them (they go straight to the next dial).
+CARD_DELAY_SECONDS = 3
 LOST_EVENT_SECONDS = 60       # in-flight this long past the ring timer -> assume the final event was lost
 DEFAULT_BUSINESS = "Insurance Alliance Group"
 
@@ -280,7 +284,17 @@ def lead_card(db: Session, lead: SmsLead, att: VoiceCallAttempt | None = None) -
     })
     if att is not None:
         card["call"] = attempt_dict(att)
+        card["card_in"] = card_wait(att)
     return card
+
+
+def card_wait(att: VoiceCallAttempt | None, now: datetime | None = None) -> float:
+    """Seconds until this call's lead card may show (0 = now). Only calls WE
+    dialed wait (Auto dialer + Power Dialer); a client calling us is a person."""
+    if att is None or att.direction == "inbound" or not att.connected_at or att.status != "CONNECTED":
+        return 0.0
+    left = CARD_DELAY_SECONDS - ((now or _now()) - att.connected_at).total_seconds()
+    return round(max(0.0, left), 2)
 
 
 def attempt_dict(a: VoiceCallAttempt) -> dict:
@@ -1234,10 +1248,14 @@ def end_call_for_lead(db: Session, lead_id, disposition: str | None = None) -> N
 
 
 def _claim_agent(db: Session, tenant_id, lead: SmsLead, prefer_user_id=None,
-                 only_user_id=None, mode: str | None = None) -> SmsQueueAgent | None:
+                 only_user_id=None, mode: str | None = None,
+                 allowed: set[str] | None = None) -> SmsQueueAgent | None:
     """Longest-idle free agent on the line — the client's own agent first
-    (prefer), or ONLY them (only: a caller holding for their agent)."""
+    (prefer), or ONLY them (only: a caller holding for their agent).
+    allowed: only these users (a Power Dialer list's own agents); None = anyone."""
     agents = _ready_agents(db, tenant_id, mode)
+    if allowed is not None:
+        agents = [a for a in agents if str(a.user_id) in allowed]
     if only_user_id:
         agents = [a for a in agents if str(a.user_id) == str(only_user_id)]
     elif prefer_user_id:
