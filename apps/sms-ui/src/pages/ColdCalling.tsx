@@ -237,7 +237,7 @@ function ListsPanel({ lists, reload, limitPct }: { lists: ListRow[]; reload: () 
       const r = body as ListRow;
       setPending(null);
       const sk = r.skipped.duplicates + r.skipped.dnc + r.skipped.invalid + r.skipped.medicare;
-      setMsg({ ok: true, text: `${r.name}: ${r.imported.toLocaleString()} added${sk ? ` · ${sk} skipped (${r.skipped.duplicates} duplicate, ${r.skipped.dnc} Do-Not-Call, ${r.skipped.medicare} Medicare, ${r.skipped.invalid} no phone)` : ""}${r.dnc_ok ? "" : " · enter its national DNC check date below to start dialing"}` });
+      setMsg({ ok: true, text: `${r.name}: ${r.imported.toLocaleString()} added${sk ? ` · ${sk} skipped (${r.skipped.duplicates} duplicate, ${r.skipped.dnc} Do-Not-Call, ${r.skipped.medicare} Medicare, ${r.skipped.invalid} no phone)` : ""}${r.dnc_ok ? "" : " · press Mark DNC checked on it to start dialing"}` });
       reload();
     } catch (e) {
       setMsg({ ok: false, text: e instanceof Error ? e.message : "Upload failed" });
@@ -319,22 +319,26 @@ function ListsPanel({ lists, reload, limitPct }: { lists: ListRow[]; reload: () 
           {picker}
         </label>
       ) : (
-        <ul className="space-y-2">
+        <ul className="space-y-3">
           {lists.map((l) => {
             const toDial = l.leads.READY + l.leads.DIALING + l.leads.CALLBACK;
             const total = Math.max(1, l.imported);
             const pct = (n: number) => `${(n / total) * 100}%`;
             const over = l.abandon_pct_30d >= limitPct;
             const running = l.status === "RUNNING";
+            const done = l.leads.REACHED + l.leads.RECYCLED + l.leads.DNC;
+            // ONE status that says what the list is really doing.
+            const state = !running ? { t: "Paused", c: "bg-black/5 text-ink-muted", dot: "bg-black/25" }
+              : !l.dnc_ok ? { t: "Needs DNC check", c: "bg-pending/12 text-pending", dot: "bg-pending" }
+              : toDial === 0 ? { t: "Finished", c: "bg-black/5 text-ink-muted", dot: "bg-black/25" }
+              : l.agents_online === 0 ? { t: "Waiting for agents", c: "bg-pending/12 text-pending", dot: "bg-pending" }
+              : { t: "Dialing", c: "bg-success/12 text-success", dot: "animate-pulse bg-success" };
             return (
-              <li key={l.id} className="rounded-xl border border-hairline-soft bg-white/60 px-3 py-2.5">
-                <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-                  <span className={`h-2 w-2 rounded-full ${running ? "animate-pulse bg-success" : "bg-black/25"}`} />
-                  <span className="truncate text-sm font-semibold text-ink" title={l.name}>{l.name}</span>
-                  <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide ${running ? "bg-success/12 text-success" : "bg-black/5 text-ink-muted"}`}>
-                    {running ? "Running" : "Paused"}
-                  </span>
-                  <span className="text-[11px] text-ink-faint">{l.imported.toLocaleString()} people · {when(l.created_at)}</span>
+              <li key={l.id} className="rounded-xl border border-hairline-soft bg-white/60 px-3.5 py-3">
+                <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
+                  <span className={`h-2 w-2 flex-shrink-0 rounded-full ${state.dot}`} />
+                  <span className="min-w-0 truncate text-sm font-semibold text-ink" title={l.name}>{l.name}</span>
+                  <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${state.c}`}>{state.t}</span>
                   <div className="ml-auto flex items-center gap-1.5">
                     {confirm === l.id ? (
                       <>
@@ -350,25 +354,31 @@ function ListsPanel({ lists, reload, limitPct }: { lists: ListRow[]; reload: () 
                     )}
                   </div>
                 </div>
-                {/* progress: reached / recycled / opted out / still to dial */}
-                <div className="mt-2 flex h-1.5 overflow-hidden rounded-full bg-black/5">
-                  <div className="bg-success" style={{ width: pct(l.leads.REACHED) }} />
-                  <div className="bg-pending" style={{ width: pct(l.leads.RECYCLED) }} />
-                  <div className="bg-danger/60" style={{ width: pct(l.leads.DNC) }} />
-                </div>
-                <div className="mt-1.5 flex flex-wrap gap-x-4 gap-y-0.5 text-[11px] text-ink-muted">
-                  <span><b className="tabular-nums text-ink">{toDial.toLocaleString()}</b> to dial</span>
+                <div className="mt-2 flex flex-wrap items-baseline gap-x-4 gap-y-0.5 text-xs text-ink-muted">
+                  <span><b className="tabular-nums text-ink">{toDial.toLocaleString()}</b> of {l.imported.toLocaleString()} to dial</span>
                   <span><b className="tabular-nums text-success">{l.leads.REACHED.toLocaleString()}</b> reached</span>
-                  <span><b className="tabular-nums text-pending">{l.leads.RECYCLED.toLocaleString()}</b> recycled</span>
-                  <span><b className="tabular-nums text-ink">{l.leads.DNC.toLocaleString()}</b> opted out</span>
-                  {l.skipped.medicare > 0 && <span title="Medicare leads can't be cold called (CMS)"><b className="tabular-nums text-ink">{l.skipped.medicare}</b> Medicare skipped</span>}
-                  <span className="ml-auto" title={`${l.abandoned_30d} abandoned of ${l.answered_30d} answered, last 30 days (limit ${limitPct}%)`}>
+                  {l.leads.RECYCLED > 0 && <span><b className="tabular-nums text-pending">{l.leads.RECYCLED.toLocaleString()}</b> recycled</span>}
+                  {l.leads.DNC > 0 && <span><b className="tabular-nums text-ink">{l.leads.DNC.toLocaleString()}</b> opted out</span>}
+                  <span className="ml-auto text-[11px]" title={`${l.abandoned_30d} abandoned of ${l.answered_30d} answered, last 30 days (limit ${limitPct}%)`}>
                     Abandoned <b className={`tabular-nums ${over ? "text-danger" : "text-ink"}`}>{l.abandon_pct_30d}%</b>
                     <span className="text-ink-faint"> / {limitPct}%</span>
                   </span>
                 </div>
-                <ListAgentsRow l={l} agents={agents} busy={busy} onSave={(ids) => setListAgents(l.id, ids)} />
-                <DncRow l={l} busy={busy} onMark={(d) => markDnc(l.id, d)} />
+                {done > 0 && (
+                  <div className="mt-1.5 flex h-1 overflow-hidden rounded-full bg-black/5">
+                    <div className="bg-success" style={{ width: pct(l.leads.REACHED) }} />
+                    <div className="bg-pending" style={{ width: pct(l.leads.RECYCLED) }} />
+                    <div className="bg-danger/60" style={{ width: pct(l.leads.DNC) }} />
+                  </div>
+                )}
+                <div className="mt-2.5 border-t border-hairline-soft pt-2">
+                  <ListAgentsRow l={l} agents={agents} busy={busy} onSave={(ids) => setListAgents(l.id, ids)} />
+                  <DncRow l={l} busy={busy} onMark={(d) => markDnc(l.id, d)} />
+                  <div className="mt-1 text-[11px] text-ink-faint">
+                    Uploaded {when(l.created_at)}
+                    {l.skipped.medicare > 0 && <span title="Medicare leads can't be cold called without permission (CMS)"> · {l.skipped.medicare} Medicare skipped</span>}
+                  </div>
+                </div>
               </li>
             );
           })}
@@ -432,19 +442,19 @@ function ListAgentsRow({ l, agents, busy, onSave }: {
   l: ListRow; agents: AgentOpt[]; busy: boolean; onSave: (ids: string[] | null) => Promise<boolean>;
 }) {
   const [edit, setEdit] = useState<string[] | null | undefined>(undefined);   // undefined = not editing
-  const names = l.agents ? l.agents.map((a) => a.name).join(", ") : "All Power Dialer agents";
+  const names = l.agents ? l.agents.map((a) => a.name).join(", ") : "All agents";
   const waiting = l.agents_online === 0;
   if (edit === undefined) {
     return (
-      <div className="mt-1.5 flex items-center gap-1.5 text-[11px] text-ink-muted">
-        <Icon d={I.users} className="h-3 w-3" />
-        <span className="min-w-0 truncate" title={names}>Agents: <b className="text-ink">{names}</b></span>
-        <span className={waiting ? "font-semibold text-pending" : "text-ink-faint"}
+      <div className="flex items-center gap-2 text-xs text-ink-muted">
+        <Icon d={I.users} className="h-3.5 w-3.5 flex-shrink-0 text-ink-faint" />
+        <span className="min-w-0 truncate" title={names}><span className="text-ink">{names}</span></span>
+        <span className={`flex-shrink-0 text-[11px] ${waiting ? "text-pending" : "text-ink-faint"}`}
           title={waiting ? "None of this list's agents is on the Dialer — the list waits" : "On the Dialer now"}>
-          · {waiting ? "no agents online — waiting" : `${l.agents_online} online`}
+          {l.agents_online} online
         </span>
         <button onClick={() => setEdit(l.agents ? l.agents.map((a) => a.user_id) : null)}
-          className="ml-1 font-semibold text-accent hover:underline">Change</button>
+          className="ml-auto flex-shrink-0 text-[11px] font-semibold text-accent hover:underline">Change agents</button>
       </div>
     );
   }
@@ -466,29 +476,33 @@ function DncRow({ l, busy, onMark }: { l: ListRow; busy: boolean; onMark: (date:
   const [day, setDay] = useState(isoDay());
   const [editing, setEditing] = useState(false);
   const daysLeft = l.dnc_expires_on ? Math.round((new Date(l.dnc_expires_on + "T12:00").getTime() - Date.now()) / 86400000) : 0;
-  if (l.dnc_ok && !editing) {
-    const soon = daysLeft <= 5;
+  if (!editing) {
+    const soon = l.dnc_ok && daysLeft <= 5;
+    const text = l.dnc_ok
+      ? `DNC checked ${shortDay(l.dnc_checked_on || "")} · ${soon ? `check again within ${Math.max(0, daysLeft)} day${daysLeft === 1 ? "" : "s"}` : `good until ${shortDay(l.dnc_expires_on || "")}`}`
+      : l.dnc_checked_on ? "DNC check expired — not dialing" : "Not checked against the national Do-Not-Call list";
     return (
-      <div className={`mt-1.5 flex items-center gap-1.5 text-[11px] ${soon ? "text-pending" : "text-ink-faint"}`}>
-        <Icon d={I.shield} className="h-3 w-3" />
-        National DNC checked {shortDay(l.dnc_checked_on || "")} · {soon ? `check again within ${Math.max(0, daysLeft)} day${daysLeft === 1 ? "" : "s"}` : `good until ${shortDay(l.dnc_expires_on || "")}`}
-        <button onClick={() => setEditing(true)} className="ml-1 font-semibold text-accent hover:underline">Update</button>
+      <div className={`mt-1.5 flex items-center gap-2 text-xs ${l.dnc_ok && !soon ? "text-ink-muted" : "text-pending"}`}>
+        <Icon d={I.shield} className="h-3.5 w-3.5 flex-shrink-0" />
+        <span className="min-w-0 truncate">{text}</span>
+        <button onClick={() => setEditing(true)}
+          className={l.dnc_ok ? "ml-auto flex-shrink-0 text-[11px] font-semibold text-accent hover:underline"
+            : "btn-glow ml-auto flex-shrink-0 rounded-lg px-2.5 py-1 text-[11px] font-bold text-white"}>
+          {l.dnc_ok ? "Update" : "Mark DNC checked"}
+        </button>
       </div>
     );
   }
   return (
-    <div className="mt-2 flex flex-wrap items-center gap-2 rounded-lg bg-pending/10 px-2.5 py-1.5 text-[11px]">
-      <Icon d={I.shield} className="h-3.5 w-3.5 text-pending" />
-      <span className="font-semibold text-pending">
-        {l.dnc_checked_on && !editing ? "DNC check expired — not dialing" : editing ? "New DNC check" : "Not dialing until it's checked against the national Do-Not-Call list"}
-      </span>
+    <div className="mt-1.5 flex flex-wrap items-center gap-2 text-xs">
+      <Icon d={I.shield} className="h-3.5 w-3.5 text-ink-faint" />
+      <span className="text-ink-muted">National DNC checked on</span>
+      <input type="date" value={day} max={isoDay()} onChange={(e) => setDay(e.target.value)}
+        className="rounded-md border border-hairline bg-white px-1.5 py-0.5 text-xs text-ink" />
       <span className="ml-auto flex items-center gap-1.5">
-        <span className="text-ink-muted">Checked on</span>
-        <input type="date" value={day} max={isoDay()} onChange={(e) => setDay(e.target.value)}
-          className="rounded-md border border-hairline bg-white px-1.5 py-0.5 text-xs text-ink" />
+        <button onClick={() => setEditing(false)} className={btn}>Cancel</button>
         <button onClick={() => { onMark(day); setEditing(false); }} disabled={busy || !day}
-          className="btn-glow rounded-lg px-2.5 py-1 text-[11px] font-bold text-white disabled:opacity-40">Mark checked</button>
-        {editing && <button onClick={() => setEditing(false)} className={btn}>Cancel</button>}
+          className="btn-glow rounded-lg px-2.5 py-1 text-[11px] font-bold text-white disabled:opacity-40">Save</button>
       </span>
     </div>
   );
