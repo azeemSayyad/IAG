@@ -174,12 +174,9 @@ class DealSubmitRequest(BaseModel):
     vision_count: int = Field(default=0, ge=0)
     # Full per-product plan detail for THIS person (one deal per person).
     products: Optional[List[DealProduct]] = None
-    # Call recording uploaded on the form before submit (compliance gate).
-    # Optional here so existing/non-form callers stay valid; the frontend gate
-    # is what enforces it.
+    # Uploaded recordings. The form no longer sends these: call recordings attach
+    # themselves by phone number (compliance/call_recordings.py).
     recording_id: Optional[UUID] = None
-    # Up to 4 recordings; the first is the primary recording_id. The frontend gate
-    # requires at least one. Optional here so non-form callers stay valid.
     recording_ids: Optional[List[UUID]] = None
     # Signed consent forms uploaded on the same form (deal_recordings ids, kind='consent').
     # Optional — unlike the call recording these do not gate submission.

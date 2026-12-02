@@ -1898,8 +1898,8 @@ def save_recording(db: Session, *, tenant_id, user_id, phone: str, when: datetim
 def store_recording(db: Session, att: VoiceCallAttempt, payload: dict) -> dict:
     """The carrier finished recording a connected call. Its copy isn't permanent,
     so the audio is copied to our storage right away
-    (save_recording). Being a deal_recordings row, it can be attached to a
-    sale like an uploaded one."""
+    (save_recording). Being a deal_recordings row, it attaches itself to the
+    client's sale (compliance/call_recordings.py)."""
     url = payload.get("recording_url")
     if not url:
         return {"ok": False}
@@ -1914,7 +1914,11 @@ def store_recording(db: Session, att: VoiceCallAttempt, payload: dict) -> dict:
         return {"ok": False, "error": "download failed"}
     att.recording_id = rec.id
     db.commit()
-    return {"ok": True, "recording_id": str(rec.id), "storage": rec.storage}
+    out = {"ok": True, "recording_id": str(rec.id), "storage": rec.storage}
+    from app.compliance.call_recordings import attach_new_recording
+
+    attach_new_recording(db, att)  # a sale already logged for this call
+    return out
 
 
 def collect_recordings(db: Session, tenant_id) -> None:

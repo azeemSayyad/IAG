@@ -31,12 +31,10 @@
   .dob-cal svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
   .field-hint{margin:0;font-size:.75rem;font-weight:600;color:#A3525C}
   html[data-mode="dark"] .field-hint{color:#F2A0A9}
-  /* Attached-file rows (call recordings + consent forms) are built with inline
+  /* Attached-file rows (consent forms) are built with inline
      light styles, which prefs-extras' global dark block doesn't reach — recolour
-     them here so both lists read correctly in dark mode. */
-  html[data-mode="dark"] #recList>div,
+     them here so the list reads correctly in dark mode. */
   html[data-mode="dark"] #conList>div{background:rgba(255,255,255,.05)!important;border-color:rgba(255,255,255,.14)!important}
-  html[data-mode="dark"] #recList>div>span,
   html[data-mode="dark"] #conList>div>span{color:#E2E8F0!important}
   .person-card{position:relative}
   /* Log Sale loading spinner (shown while the deal(s) are being submitted) */
@@ -129,26 +127,13 @@
 
   <button class="btn-add-person" id="addPersonBtn" type="button">+ Add another person</button>
 
-  <!-- Call recording — moved to the end; gate logic unchanged (JS binds by ID) -->
-  <div class="wiz-card" id="recCard" style="border:1.5px solid rgba(var(--accent-rgb),.4)">
-    <div class="wiz-eyebrow">Required first</div>
-    <h2 class="wiz-title">Call recording</h2>
-    <p class="wiz-sub">Upload the recording(s) of this sales call — up to 4. At least one recording and one consent form are required to log the sale.</p>
-    <div id="recList" style="display:flex;flex-direction:column;gap:8px;margin-bottom:10px"></div>
-    <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap">
-      <button id="recBtn" type="button" style="height:42px;padding:0 18px;border-radius:10px;border:none;background:var(--accent);color:#fff;font:700 .88rem inherit;cursor:pointer;white-space:nowrap">⬆ Upload call recording</button>
-      <span id="recStatus" style="font-size:.85rem;color:#A3525C;font-weight:600">Required — upload at least one call recording.</span>
-    </div>
-    <input id="recInput" type="file" accept="audio/*,video/*" style="display:none"/>
-  </div>
-
   <!-- Consent forms — the signed consent / scope-of-appointment paperwork for this
-       enrollment. Mandatory at submit (alongside the call recording); stored on
+       enrollment. Mandatory at submit (call recordings attach themselves); stored on
        every deal in the household so compliance can pull it later. -->
   <div class="wiz-card" id="consentCard" style="border:1.5px solid rgba(var(--accent-rgb),.4)">
     <div class="wiz-eyebrow">Required</div>
     <h2 class="wiz-title">Consent forms</h2>
-    <p class="wiz-sub">Attach the signed consent form(s) for this enrollment — PDF, photo or document, up to 6. At least one is required to log the sale. They’re saved against every person on this deal.</p>
+    <p class="wiz-sub">Attach the signed consent form(s) for this enrollment — PDF, photo or document, up to 6. At least one is required to log the sale. They’re saved against every person on this deal. Call recordings attach on their own by phone number.</p>
     <div id="conList" style="display:flex;flex-direction:column;gap:8px;margin-bottom:10px"></div>
     <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap">
       <button id="conBtn" type="button" style="height:42px;padding:0 18px;border-radius:10px;border:1.5px solid var(--accent);background:transparent;color:var(--accent);font:700 .88rem inherit;cursor:pointer;white-space:nowrap">⬆ Upload consent form</button>
@@ -255,15 +240,12 @@
   const HH_FIELDS = ['phone','address','apartment','city','zip'];   // household fields shared across persons (Person 1 -> all, editable)
   const wrap = $('#peopleWrap');
 
-  let RECORDING_IDS = [];           // up to 4 attached recordings: {id, name}
-  const REC_MAX = 4;
   let CONSENT_IDS = [];             // attached consent forms: {id, name} — mandatory, gates Log Sale
   const CON_MAX = 6;
   function setLocked(){
-    // Log Sale is always tappable: a tap with the recording / consent form missing
-    // shows the error on those cards instead of a dead, silent button. Uploading
+    // Log Sale is always tappable: a tap with the consent form missing
+    // shows the error on that card instead of a dead, silent button. Uploading
     // clears that error.
-    if(RECORDING_IDS.length) clearCardError($('#recCard'));
     if(CONSENT_IDS.length) clearCardError($('#consentCard'));
   }
 
@@ -632,47 +614,8 @@
   wrap.addEventListener('change', e=>syncProdField(e.target));
   $('#btnCancel').addEventListener('click', ()=>{ if(history.length>1) history.back(); else window.location.href='appointments.html'; });
 
-  // Call-recording gate: at least one upload (up to 4) enables Log Sale; the rest
-  // of the form is always fillable. Agents attach recordings one at a time.
-  function renderRecList(){
-    const list=$('#recList'), btn=$('#recBtn'), st=$('#recStatus'); const n=RECORDING_IDS.length;
-    list.innerHTML = RECORDING_IDS.map(function(r,i){
-      return '<div style="display:flex;align-items:center;gap:10px;padding:8px 12px;border:1px solid #E2E8F0;border-radius:9px;background:#F8FAFC">'
-        +'<span aria-hidden="true">🎙️</span>'
-        +'<span style="flex:1;min-width:0;font-size:.85rem;font-weight:600;color:#0F172A;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">'+esc(r.name||('Recording '+(i+1)))+'</span>'
-        +'<button type="button" data-rec-rm="'+i+'" title="Remove recording" style="border:none;background:transparent;color:#A3525C;font-size:1.15rem;line-height:1;cursor:pointer">×</button>'
-        +'</div>';
-    }).join('');
-    if(n>=REC_MAX){ btn.disabled=true; btn.style.opacity='.5'; btn.style.cursor='default'; btn.textContent='Maximum '+REC_MAX+' recordings'; }
-    else { btn.disabled=false; btn.style.opacity=''; btn.style.cursor='pointer'; btn.textContent = n ? ('⬆ Add another recording ('+n+'/'+REC_MAX+')') : '⬆ Upload call recording'; }
-    if(n){ st.style.color='#2E5A45'; st.textContent='✓ '+n+' recording'+(n>1?'s':'')+' attached.'; }
-    else { st.style.color='#A3525C'; st.textContent='Required — upload at least one call recording.'; }
-    setLocked();
-  }
-  $('#recBtn').addEventListener('click', ()=>{ if(RECORDING_IDS.length<REC_MAX) $('#recInput').click(); });
-  $('#recInput').addEventListener('change', async function(e){
-    const f = e.target.files && e.target.files[0]; if(!f) return;
-    if(RECORDING_IDS.length>=REC_MAX){ e.target.value=''; return; }
-    const btn=$('#recBtn'), st=$('#recStatus');
-    btn.disabled=true; btn.textContent='Uploading…'; st.style.color='#64748B'; st.textContent='Uploading '+f.name+'…';
-    try{
-      const fd=new FormData(); fd.append('file', f);
-      const r = await window.__ebAPI.upload('/compliance/deals/recording', fd);
-      RECORDING_IDS.push({ id:r.id, name:(r.filename||f.name) });
-    }catch(err){
-      flash('Upload failed: '+((err&&err.message)||'try again'));
-    }finally{
-      e.target.value=''; renderRecList();
-    }
-  });
-  $('#recList').addEventListener('click', function(e){
-    const b=e.target.closest('[data-rec-rm]'); if(!b) return;
-    const i=parseInt(b.getAttribute('data-rec-rm'),10);
-    if(i>=0 && i<RECORDING_IDS.length){ RECORDING_IDS.splice(i,1); renderRecList(); }
-  });
-
-  // Consent forms: signed consent / scope-of-appointment paperwork. Like the call
-  // recording, at least one is REQUIRED before Log Sale — they're attached to every
+  // Consent forms: signed consent / scope-of-appointment paperwork.
+  // At least one is REQUIRED before Log Sale — they're attached to every
   // deal created by this submission so compliance can pull them from All Deals later.
   function renderConList(){
     const list=$('#conList'), btn=$('#conBtn'), st=$('#conStatus'); const n=CONSENT_IDS.length;
@@ -780,8 +723,7 @@
         if(!acaP.tier) err(aca.querySelector('[data-pf="tier"]'), 'Choose a plan type for ACA.');
       }
     }
-    // The upload cards already say "Required — upload…" in red; outline them.
-    if(!RECORDING_IDS.length){ const c=$('#recCard'); markInvalid(c); errs.push(c); }
+    // The consent card already says "Required — upload…" in red; outline it.
     if(!CONSENT_IDS.length){ const c=$('#consentCard'); markInvalid(c); errs.push(c); }
     if(errs.length){
       errs[0].scrollIntoView({behavior:'smooth',block:'center'});
@@ -808,7 +750,6 @@
         customer_marital_status:p.marital||null, customer_tobacco:p.tobacco||null, customer_income:p.income||null,
         customer_ssn:p.ssn||null,
         state:state, products:p.products, deal_source:p.eap?'eap':'carrier',
-        recording_id:RECORDING_IDS[0].id, recording_ids:RECORDING_IDS.map(function(r){return r.id;}),
         consent_form_ids:CONSENT_IDS.map(function(c){return c.id;}) };
       try{
         const r = await window.__ebAPI.post('/compliance/deals/submit', body);
@@ -952,9 +893,8 @@
   addPerson();
   // lock the Agent NPN to the signed-in agent's own NPN
   lockAgentNpn();
-  // lock Log Sale until a call recording AND a consent form are uploaded
+  // Log Sale needs a consent form
   setLocked();
-  renderRecList();
   renderConList();
 })();
 </script>

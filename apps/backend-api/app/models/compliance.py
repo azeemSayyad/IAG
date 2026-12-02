@@ -136,16 +136,15 @@ class Deal(Base):
     # {product, carrier, tier, plan_name, premium, effective_date, decision}.
     # The aca/dental/vision counts above stay as the 0/1 flags the dashboards sum.
     products = Column(JSONB, nullable=True)
-    # Call recording attached on the Add Deal form (compliance gate). Nullable so
-    # every existing deal + any non-form writer keeps working unchanged. One
-    # recording can back several people's deals in the same enrollment.
+    # Call recording, attached by phone number (compliance/call_recordings.py);
+    # older deals hold uploaded ones. NULL = none found. One recording can back
+    # several people's deals in the same enrollment.
     recording_id = Column(UUID(as_uuid=True), ForeignKey("deal_recordings.id"), nullable=True, index=True)
-    # Up to 4 call recordings (list of UUID strings). recording_id above stays the
+    # Every call recording (list of UUID strings). recording_id above stays the
     # PRIMARY (first) for back-compat; this holds the full set for this submission.
     recording_ids = Column(JSONB, nullable=True)
     # Signed consent / scope-of-appointment paperwork for this enrollment (list of
-    # deal_recordings UUID strings with kind='consent'). Optional: the call recording
-    # is the hard gate on the Add Deal form, consent forms are attached alongside it.
+    # deal_recordings UUID strings with kind='consent'). The Add Deal form requires one.
     consent_form_ids = Column(JSONB, nullable=True)
     status = Column(String(50), nullable=False, default="submitted")
     approval_decision = Column(String(50), nullable=True)
@@ -192,8 +191,8 @@ class DealApprovalLog(Base):
 
 
 class DealRecording(Base):
-    """Audio recording of a sales call, uploaded on the Add Deal form BEFORE the
-    deal can be logged (compliance gate). Stored in S3 when configured, otherwise
+    """Audio of a call (saved by the dialer, attached to sales by phone number) or
+    a consent form uploaded on the Add Deal form. Stored in S3 when configured, otherwise
     inline in the DB so the upload always works on any deploy. One recording can
     back several deals (one per person in a household enrollment) via
     deals.recording_id."""

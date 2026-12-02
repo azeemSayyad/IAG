@@ -120,6 +120,16 @@ pages, `prefs-extras.js` / `services/error-boundary.js` (injected links), and
   threadpool (`_run`). Doing that once froze the whole app.
 - Without Telnyx keys (non-production) a simulator plays the carrier for testing.
 
+## Call recordings on sales — `app/compliance/call_recordings.py` (Stan, 2026-12-02)
+
+No recording upload on Log Sale (`add-deal.html`; the consent form is still required). Every call is
+recorded as before; a sale gets the recordings of ALL calls (dialer + manual, any agent) with its phone
+number that began before it was logged — household = everyone's phones (`application_id`). Still on the
+call → attaches when the recording lands (`store_recording` → `attach_new_recording`). Number matches no
+call → backup: the agent's own latest call if on or ended ≤ 10 min before, not marked a non-sale, not
+another sale's. Admin fixing the phone re-matches. Nothing found = sale saves, All Deals says "No
+recording". Old uploads are kept. Tests: `tests/unit/test_deal_call_recordings.py`.
+
 ## Power Dialer (super_admin + head; was "Cold Calling") — `app/cold_dialer/`, page `/sms/#/cold`
 
 Manager's "Dialer Logic" PDF (2026-11-22). Lists we NEVER texted, uploaded as CSV and

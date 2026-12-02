@@ -709,13 +709,17 @@ async def submit_deal(
         application_id=request.application_id,
     )
 
+    # The recordings of every call with this phone number attach themselves.
+    from fastapi.concurrency import run_in_threadpool
+    from app.compliance.call_recordings import attach_to_deal
+    await run_in_threadpool(attach_to_deal, db, deal)
+
     # Capacity engine: logging a deal frees this agent for the next lead. Mark the
     # credited agent AVAILABLE and kick a drip so more CSV leads release to them
     # (runs in its own session off the event loop; best-effort; a no-op unless the
     # capacity engine is enabled). Never affects the committed deal, and the send
     # path / first-template lockdown are unchanged.
     try:
-        from fastapi.concurrency import run_in_threadpool
         from app.pacing.release import free_agent_after_deal
         await run_in_threadpool(free_agent_after_deal, tenant_id, request.agent_id)
     except Exception:
@@ -1036,6 +1040,7 @@ def update_deal(
     deal = db.query(Deal).filter(Deal.tenant_id == tenant_id, Deal.id == deal_id).first()
     if not deal:
         raise HTTPException(status_code=404, detail="Deal not found")
+    old_phone = deal.customer_phone
     for f in ("customer_name", "customer_phone", "customer_dob", "customer_email",
               "customer_address", "customer_city", "customer_zip", "customer_gender",
               "plan_type"):
@@ -1058,6 +1063,9 @@ def update_deal(
     if body.get("deal_source"):
         deal.deal_source = normalize_deal_source(body["deal_source"])
     db.commit()
+    if deal.customer_phone != old_phone:
+        from app.compliance.call_recordings import attach_to_deal
+        attach_to_deal(db, deal)   # a corrected number brings its own call recordings
     return {
         "id": str(deal.id),
         "deal_source": deal.deal_source or "carrier",
@@ -1344,7 +1352,7 @@ def all_deals_today(
             return v if isinstance(v, UUID) else UUID(str(v))
         except Exception:
             return None
-    # Every recording on the deal (up to 4), not just the primary one.
+    # Every recording on the deal, not just the primary one.
     def _rec_list(d):
         out = []
         for u in [d.recording_id, *map(_as_uuid, (d.recording_ids or []))]:

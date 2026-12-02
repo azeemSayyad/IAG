@@ -401,7 +401,11 @@ def store_recording(db: Session, call: ManualCall, payload: dict) -> dict:
         return {"ok": False, "error": "download failed"}
     call.recording_id = rec.id
     db.commit()
-    return {"ok": True, "recording_id": str(rec.id), "storage": rec.storage}
+    out = {"ok": True, "recording_id": str(rec.id), "storage": rec.storage}
+    from app.compliance.call_recordings import attach_new_recording
+
+    attach_new_recording(db, call)  # a sale already logged for this call
+    return out
 
 
 # ---- Read models ----------------------------------------------------------------

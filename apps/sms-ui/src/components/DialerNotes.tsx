@@ -108,7 +108,7 @@ export default function DialerNotes({ s }: { s: NotesSettings }) {
             {s.recording_notice
               ? <>Every connected call starts with "<b>{s.recording_notice}</b>"</>
               : <>Call recording is <b>off</b>.</>}{" "}
-            Recordings are copied to our storage right away and can be attached to a sale.
+            Recordings are copied to our storage right away and attach themselves to the client's sale by phone number.
           </p>
         </Section>
       </Drawer>

@@ -670,19 +670,21 @@ html[data-mode="dark"] #recPlayer{background:#1C2029;border-color:rgba(255,255,2
   }
 
   // Per-deal attachments cell: the call recording (Play + Download) followed by one
-  // download button per consent form uploaded on the Add Deal sheet. "—" when neither.
+  // download button per consent form uploaded on the Add Deal sheet. Says so when no recording.
   function recCell(d){
     var out = '';
     if(d.recording_id){
       var nm = esc(d.recording_filename||'recording');
       out += '<button class="btn icon-btn rec-play" data-id="'+esc(d.recording_id)+'" data-name="'+nm+'" type="button" title="Play recording" aria-label="Play recording"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg></button>'
            + '<button class="btn icon-btn rec-dl" data-id="'+esc(d.recording_id)+'" data-name="'+nm+'" type="button" title="Download recording" aria-label="Download recording"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12M7 10l5 5 5-5M5 21h14"/></svg></button>';
+    } else {
+      out += '<span class="muted" style="font-size:.75rem;margin-right:8px" title="No call with this phone number has a recording yet. If the call is still on, it attaches after hang-up.">No recording</span>';
     }
     (d.consent_forms||[]).forEach(function(c,i){
       var cn = esc(c.filename||('consent-form-'+(i+1)));
       out += '<button class="btn icon-btn con-dl" data-id="'+esc(c.id)+'" data-name="'+cn+'" type="button" title="Consent form: '+cn+'" aria-label="Download consent form"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/></svg></button>';
     });
-    return out || '<span class="muted">—</span>';
+    return out;
   }
   // Point <audio> / a download link straight at the API, the JWT as ?token= —
   // in production the file lives in S3 and the route redirects there, which an
@@ -994,6 +996,7 @@ html[data-mode="dark"] #recPlayer{background:#1C2029;border-color:rgba(255,255,2
             }).join('')+'</div></div>' : '')
       + '<div class="dv-sec"><div class="dv-h">Attachments</div>'
       +   ((recs.length||cons.length) ? '<div class="dv-list">'
+            + (recs.length ? '' : '<div class="dv-li"><div><b>No recording</b><div class="muted">No recorded call with this phone number. If the call is still on, it attaches after hang-up.</div></div></div>')
             + recs.map(function(r,i){ var nm=r.filename||('recording-'+(i+1));
                 return '<div class="dv-li"><div><b>Call recording'+(recs.length>1?' '+(i+1):'')+'</b><div class="muted">'+esc(nm)+'</div></div>'+dvBtns('rec', r.id, nm)+'</div>'; }).join('')
             + cons.map(function(c,i){ var nm=c.filename||('consent-form-'+(i+1));
