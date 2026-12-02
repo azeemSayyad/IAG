@@ -1,4 +1,4 @@
-"""Cold calling — HTTP surface, all under /api/v1/cold (super_admin + dev).
+"""Cold calling — HTTP surface, all under /api/v1/cold (super_admin, head + dev).
 
   GET    /cold/overview                 live lines / queue / today / every list (also ticks)
   PUT    /cold/settings                 on/off, lines per agent, max lines, auto-adjust, ring time
@@ -26,7 +26,7 @@ from app.core.deps import get_tenant_id, require_role
 from app.models.user import User
 
 router = APIRouter(prefix="/cold", tags=["cold-calling"])
-_require_owner = require_role("super_admin")
+_require_power = require_role("super_admin", "head")   # head managers too (owner, 2026-12-02)
 MAX_UPLOAD_BYTES = 30 * 1024 * 1024
 
 
@@ -44,7 +44,7 @@ async def _flush(events: list[dict]) -> None:
 @router.get("/overview")
 async def overview(period: str = Query("today"), date_from: str | None = Query(None, alias="from"),
                    date_to: str | None = Query(None, alias="to"), db: Session = Depends(get_db),
-                   tenant_id: str = Depends(get_tenant_id), _u: User = Depends(_require_owner)):
+                   tenant_id: str = Depends(get_tenant_id), _u: User = Depends(_require_power)):
     """Live state + the call totals for a period (today / yesterday / week / month /
     all / custom from..to, Eastern days). Also nudges the dialer (no Celery locally)."""
     from app.voice_dialer import service
@@ -55,7 +55,7 @@ async def overview(period: str = Query("today"), date_from: str | None = Query(N
 
 @router.put("/settings")
 async def settings(data: dict = Body(...), db: Session = Depends(get_db),
-                   tenant_id: str = Depends(get_tenant_id), _u: User = Depends(_require_owner)):
+                   tenant_id: str = Depends(get_tenant_id), _u: User = Depends(_require_power)):
     try:
         return await _run(engine.update_settings, db, tenant_id, data)
     except ValueError as exc:
@@ -66,7 +66,7 @@ async def settings(data: dict = Body(...), db: Session = Depends(get_db),
 async def upload(file: UploadFile = File(...), name: str = Form(""), dnc_checked_on: str = Form(""),
                  agent_ids: str = Form(""), medicare_ok: str = Form(""),
                  db: Session = Depends(get_db),
-                 tenant_id: str = Depends(get_tenant_id), user: User = Depends(_require_owner)):
+                 tenant_id: str = Depends(get_tenant_id), user: User = Depends(_require_power)):
     if not (file.filename or "").lower().endswith(".csv"):
         raise HTTPException(status_code=400, detail="File must be a CSV")
     raw = await file.read()
@@ -86,7 +86,7 @@ async def upload(file: UploadFile = File(...), name: str = Form(""), dnc_checked
 
 @router.post("/lists/{list_id}/dnc-check")
 async def dnc_check(list_id: str, data: dict = Body(default={}), db: Session = Depends(get_db),
-                    tenant_id: str = Depends(get_tenant_id), _u: User = Depends(_require_owner)):
+                    tenant_id: str = Depends(get_tenant_id), _u: User = Depends(_require_power)):
     try:
         return await _run(lists.mark_dnc_checked, db, tenant_id, list_id, data.get("date"))
     except LookupError as exc:
@@ -97,7 +97,7 @@ async def dnc_check(list_id: str, data: dict = Body(default={}), db: Session = D
 
 @router.post("/lists/{list_id}/agents")
 async def list_agents(list_id: str, data: dict = Body(default={}), db: Session = Depends(get_db),
-                      tenant_id: str = Depends(get_tenant_id), _u: User = Depends(_require_owner)):
+                      tenant_id: str = Depends(get_tenant_id), _u: User = Depends(_require_power)):
     """{"agent_ids": [...]} — who takes this list's calls; [] = every Power Dialer agent."""
     try:
         return await _run(lists.set_agents, db, tenant_id, list_id, data.get("agent_ids") or [])
@@ -109,7 +109,7 @@ async def list_agents(list_id: str, data: dict = Body(default={}), db: Session =
 
 @router.post("/numbers/rest")
 async def rest_number(data: dict = Body(...), db: Session = Depends(get_db),
-                      tenant_id: str = Depends(get_tenant_id), _u: User = Depends(_require_owner)):
+                      tenant_id: str = Depends(get_tenant_id), _u: User = Depends(_require_power)):
     try:
         return await _run(engine.rest_number, db, tenant_id, str(data.get("number") or ""), int(data.get("days") or 0))
     except LookupError as exc:
@@ -120,7 +120,7 @@ async def rest_number(data: dict = Body(...), db: Session = Depends(get_db),
 
 @router.post("/lists/{list_id}/{action}")
 async def list_action(list_id: str, action: str, db: Session = Depends(get_db),
-                      tenant_id: str = Depends(get_tenant_id), _u: User = Depends(_require_owner)):
+                      tenant_id: str = Depends(get_tenant_id), _u: User = Depends(_require_power)):
     if action not in ("pause", "resume"):
         raise HTTPException(status_code=404, detail="Unknown action")
     try:
@@ -131,7 +131,7 @@ async def list_action(list_id: str, action: str, db: Session = Depends(get_db),
 
 @router.delete("/lists/{list_id}")
 async def list_remove(list_id: str, db: Session = Depends(get_db),
-                      tenant_id: str = Depends(get_tenant_id), _u: User = Depends(_require_owner)):
+                      tenant_id: str = Depends(get_tenant_id), _u: User = Depends(_require_power)):
     try:
         return await _run(lists.remove, db, tenant_id, list_id)
     except LookupError as exc:
@@ -141,12 +141,12 @@ async def list_remove(list_id: str, db: Session = Depends(get_db),
 @router.get("/leads")
 async def leads(status: str | None = Query(None), list_id: str | None = Query(None),
                 limit: int = Query(100), offset: int = Query(0), db: Session = Depends(get_db),
-                tenant_id: str = Depends(get_tenant_id), _u: User = Depends(_require_owner)):
+                tenant_id: str = Depends(get_tenant_id), _u: User = Depends(_require_power)):
     return await _run(lists.leads, db, tenant_id, status, list_id, limit, offset)
 
 
 @router.post("/leads/restart")
 async def restart(data: dict = Body(default={}), db: Session = Depends(get_db),
-                  tenant_id: str = Depends(get_tenant_id), _u: User = Depends(_require_owner)):
+                  tenant_id: str = Depends(get_tenant_id), _u: User = Depends(_require_power)):
     n = await _run(lists.restart_recycled, db, tenant_id, data.get("lead_ids"), data.get("list_id"))
     return {"restarted": n}

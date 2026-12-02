@@ -6,7 +6,7 @@ import { getSocket } from "../lib/socket";
 import { leadHungUpSound, leadOfferedSound } from "../lib/sound";
 import { closeLine, onLineState, openLine, setMuted, type LineState } from "../lib/voice";
 import { onSoundBlocked, playRemote } from "../lib/remoteSound";
-import { DetailGrid, type DetailField } from "./LeadDetails";
+import { DetailGrid, LeadTypeBar, leadType, type DetailField } from "./LeadDetails";
 
 /* YES-reply auto dialer — the agent's side. Mounted once in PortalShell.
 
@@ -41,6 +41,7 @@ type Card = {
   yes_reply: string | null;
   list_name: string | null;
   source?: string;
+  callback?: boolean;
   notes: string | null;
   details?: DetailField[];
   call: CallInfo;
@@ -449,19 +450,14 @@ export default function AgentLine() {
         >
           <div
             className="overflow-hidden"
-            style={{ width: "min(460px, 94vw)", background: "#fff", color: "#1A1F2A", borderRadius: 16, boxShadow: "0 24px 60px rgba(0,0,0,.35)", maxHeight: "92vh", overflowY: "auto" }}
+            style={{ width: "min(460px, 94vw)", background: "#fff", color: "#1A1F2A", borderRadius: 16, boxShadow: "0 24px 60px rgba(0,0,0,.35)", maxHeight: "92vh", overflowY: "auto", border: `4px solid ${leadType(pop.source).color}` }}
           >
-            <div className="flex items-center gap-2.5" style={{ background: "#DCF0E3", padding: "14px 20px" }}>
+            <LeadTypeBar source={pop.source} callback={pop.callback} />
+            <div className="flex items-center gap-2.5" style={{ background: "#F4F6F8", padding: "12px 20px" }}>
               <span className="h-2.5 w-2.5 animate-pulse rounded-full bg-success" />
               <h3 className="m-0 font-bold" style={{ fontSize: 15 }}>
                 {pop.call?.direction === "inbound" ? "Incoming call · you're connected" : "Live call · you're connected"}
               </h3>
-              {pop.source === "COLD" && (
-                <span className="rounded-full bg-pending/15 px-2 py-0.5 text-[11px] font-bold text-pending"
-                  title="From an uploaded list — they never texted us. Introduce yourself.">
-                  🧊 {pop.call?.direction === "inbound" ? "Power Dialer lead calling back" : "Power Dialer · never texted"}
-                </span>
-              )}
               {pop.list_name && (
                 <span
                   className="ml-auto max-w-[45%] truncate rounded-full bg-accent/12 px-2 py-0.5 text-[11px] font-semibold text-accent"

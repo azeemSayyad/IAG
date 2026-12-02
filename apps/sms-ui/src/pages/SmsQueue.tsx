@@ -6,7 +6,7 @@ import { formatPhone } from "../lib/phone";
 import { getSocket } from "../lib/socket";
 import { CAMPAIGN_LABEL, freshStart, getWorkMode, setWorkMode, type VoiceMode, type WorkMode } from "../lib/workMode";
 import { DialButton } from "../components/DialDrawer";
-import { DetailGrid, SourceBadge, isColdLead, isPoolLead, type DetailField } from "../components/LeadDetails";
+import { DetailGrid, LeadTypeBar, SourceBadge, isColdLead, isPoolLead, leadType, type DetailField } from "../components/LeadDetails";
 import {
   initSound,
   inboundTick,
@@ -32,6 +32,7 @@ type Lead = {
   disposition?: string | null;
   yes_reply?: string | null; // YES-reply auto dialer: the text that got them called
   auto_dial?: boolean;
+  callback?: boolean;        // they rang us / we're calling back (current lead only)
 };
 type Status = {
   status: string;
@@ -733,7 +734,9 @@ export default function SmsQueue() {
           {isPoolLead(current) ? (
           /* Uploaded-list lead: there is no conversation. Show the whole row,
              big phone to dial, and the same disposition panel. */
-          <div className="glass flex min-h-[28rem] flex-col rounded-2xl lg:col-span-2">
+          <div className="glass flex min-h-[28rem] flex-col overflow-hidden rounded-2xl lg:col-span-2"
+            style={{ border: `3px solid ${leadType(current.source).color}` }}>
+            <LeadTypeBar source={current.source} callback={current.callback} />
             <div className="flex items-start justify-between gap-3 border-b border-hairline-soft p-4">
               <div className="min-w-0">
                 {current.customer_name && (
@@ -760,7 +763,6 @@ export default function SmsQueue() {
                 )}
               </div>
               <div className="flex flex-shrink-0 flex-col items-end gap-1.5">
-                <SourceBadge source={current.source} />
                 <span className="text-[11px] text-ink-faint">{isColdLead(current) ? "On your headset" : "Call from your phone"}</span>
               </div>
             </div>
@@ -776,7 +778,9 @@ export default function SmsQueue() {
             </div>
           </div>
           ) : (
-          <div className="glass flex h-[28rem] flex-col rounded-2xl lg:col-span-2">
+          <div className="glass flex h-[28rem] flex-col overflow-hidden rounded-2xl lg:col-span-2"
+            style={{ border: `3px solid ${leadType(current.source).color}` }}>
+            <LeadTypeBar source={current.source} callback={current.callback} />
             <div className="flex items-center justify-between border-b border-hairline-soft p-4">
               <div>
                 {current.customer_name && (
@@ -967,7 +971,7 @@ export default function SmsQueue() {
                   )}
                 </div>
                 <span className="flex flex-shrink-0 items-center gap-2 text-xs">
-                  {isPoolLead(l) && <SourceBadge source={l.source} />}
+                  <SourceBadge source={l.source} />
                   <span className="text-ink-faint">{l.status}</span>
                   {l.disposition && (
                     <span className="rounded bg-black/5 px-2 py-0.5 text-ink-muted">

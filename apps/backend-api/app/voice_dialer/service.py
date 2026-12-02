@@ -285,7 +285,31 @@ def lead_card(db: Session, lead: SmsLead, att: VoiceCallAttempt | None = None) -
     if att is not None:
         card["call"] = attempt_dict(att)
         card["card_in"] = card_wait(att)
+        card["callback"] = is_callback(db, att)
     return card
+
+
+def is_callback(db: Session, att: VoiceCallAttempt | None) -> bool:
+    """The agent's popup says CALL-BACK (Stan, 2026-12-01): the client rang us,
+    or we're calling back someone who answered an earlier call of ours but never
+    reached an agent (held / abandoned / picked a call-back time)."""
+    if att is None:
+        return False
+    if att.direction == "inbound":
+        return True
+    if att.cold_lead_id:
+        same = VoiceCallAttempt.cold_lead_id == att.cold_lead_id
+    elif att.sms_lead_id:
+        same = VoiceCallAttempt.sms_lead_id == att.sms_lead_id
+    else:
+        return False
+    q = db.query(VoiceCallAttempt.id).filter(
+        same, VoiceCallAttempt.id != att.id,
+        VoiceCallAttempt.human_at.isnot(None), VoiceCallAttempt.connected_at.is_(None),
+    )
+    if att.created_at is not None:
+        q = q.filter(VoiceCallAttempt.created_at < att.created_at)
+    return q.first() is not None
 
 
 def card_wait(att: VoiceCallAttempt | None, now: datetime | None = None) -> float:

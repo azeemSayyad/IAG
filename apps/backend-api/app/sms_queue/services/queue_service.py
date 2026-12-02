@@ -1223,11 +1223,12 @@ def get_current(db: Session, tenant_id: str, user_id: str) -> dict:
     # them; hide it so only AVAILABLE/ON_CALL agents get offered.
     if lead and lead.status == "ASSIGNED" and (agent is None or agent.status in ("AWAY", "OFFLINE")):
         lead = None
+    callback = False
     if lead is not None and lead.status == "IN_PROGRESS":
         # A dialed call just put through: hidden for the first seconds so a
         # voicemail (dropped by detection) never shows as a lead.
         from app.models.sms import VoiceCallAttempt
-        from app.voice_dialer.service import card_wait
+        from app.voice_dialer.service import card_wait, is_callback
 
         att = (
             db.query(VoiceCallAttempt)
@@ -1239,7 +1240,10 @@ def get_current(db: Session, tenant_id: str, user_id: str) -> dict:
         wait = card_wait(att)
         if wait > 0:
             return {"lead": None, "connecting": True, "card_in": wait}
+        callback = is_callback(db, att)
     data = _lead_dict(lead) if lead else None
+    if data is not None:
+        data["callback"] = callback   # same color as its lead type + "CALL-BACK"
     # Enrich the offer popup with the contact's address (city/state/zip from the
     # linked source Lead). Looked up at read time so existing leads show it too.
     if data and lead.lead_id and not data.get("address"):

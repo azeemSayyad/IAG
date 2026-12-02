@@ -149,6 +149,12 @@ export function isOwner(): boolean {
   return OWNER_ROLES.has(roleName());
 }
 
+// Power Dialer: the owner and Head Managers (owner, 2026-12-02). Mirrors the
+// backend's require_role("super_admin", "head") on /cold.
+export function canSeePowerDialer(): boolean {
+  return isOwner() || roleName() === "head";
+}
+
 // Per-page SMS visibility rules:
 //   - SMS Queue:      agents + head + dev      (other admin-class do NOT see it)
 //   - SMS Manager:    manager-class + admin + dev

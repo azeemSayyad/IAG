@@ -237,3 +237,37 @@ def test_calling_back_while_their_agent_talks_to_someone_else_is_missed(env):
     env.db.commit()
     _, _, att = _call(env)
     assert att.status == "MISSED" and env.transfers == []
+
+
+def test_is_callback_marks_lead_popup(env):
+    """Popup says CALL-BACK when they rang us, or we're calling back someone who
+    answered an earlier call but never reached an agent (Stan, 2026-12-01)."""
+    from datetime import timedelta
+
+    from app.models.sms import SmsLead, VoiceCallAttempt
+
+    db = env.db
+    lead = SmsLead(tenant_id=env.tenant, phone_number=PHONE, customer_name="Cb Test", source="REPLY",
+                   priority="HOT", status="IN_PROGRESS", message_count=0)
+    db.add(lead)
+    db.flush()
+    t0 = datetime.now(timezone.utc) - timedelta(hours=1)
+
+    def att(**kw):
+        a = VoiceCallAttempt(tenant_id=env.tenant, sms_lead_id=lead.id, phone_number=PHONE, **kw)
+        db.add(a)
+        db.flush()
+        return a
+
+    first = att(direction="outbound", status="CONNECTED", created_at=t0)
+    assert service.is_callback(db, first) is False            # first call = not a call-back
+    assert service.is_callback(db, att(direction="inbound", status="CONNECTED")) is True
+    # voicemail earlier (no person) -> still not a call-back
+    att(direction="outbound", status="COMPLETED", created_at=t0 + timedelta(minutes=1))
+    assert service.is_callback(db, att(direction="outbound", status="CONNECTED",
+                                       created_at=t0 + timedelta(minutes=2))) is False
+    # a person answered but never reached an agent -> the next dial is a call-back
+    att(direction="outbound", status="ABANDONED", human_at=t0, created_at=t0 + timedelta(minutes=3))
+    assert service.is_callback(db, att(direction="outbound", status="CONNECTED",
+                                       created_at=t0 + timedelta(minutes=4))) is True
+    assert service.is_callback(db, None) is False

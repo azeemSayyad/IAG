@@ -1,7 +1,7 @@
 import { NavLink, Outlet } from "react-router-dom";
 import { useEffect, useRef, useState } from "react";
 import { api } from "../lib/api";
-import { getRole, isAdmin, isAdminClass, isOwner, canSeeQueue, canSeeManager, canSeeMonitoring, canSeeTraining, logout } from "../lib/auth";
+import { getRole, isAdmin, isAdminClass, isOwner, canSeePowerDialer, canSeeQueue, canSeeManager, canSeeMonitoring, canSeeTraining, logout } from "../lib/auth";
 import { getSocket } from "../lib/socket";
 import { leadOfferedSound } from "../lib/sound";
 import LeadOfferOverlay from "./LeadOfferOverlay";
@@ -77,7 +77,7 @@ const SMS_LINKS: { to: string; label: string; icon: string; show: () => boolean 
   { to: "/healthsherpa", label: "HealthSherpa Auth", icon: "shield", show: () => !!getRole() },
   { to: "/manager", label: "SMS Manager", icon: "users", show: canSeeManager },
   { to: "/dialer", label: "Auto Dialer", icon: "phone", show: canSeeManager },
-  { to: "/cold", label: "Power Dialer", icon: "phone", show: isOwner },
+  { to: "/cold", label: "Power Dialer", icon: "phone", show: canSeePowerDialer },
   { to: "/monitoring", label: "SMS Monitoring", icon: "activity", show: canSeeMonitoring },
 ];
 

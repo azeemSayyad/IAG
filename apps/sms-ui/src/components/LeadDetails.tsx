@@ -1,3 +1,5 @@
+import type { ReactNode } from "react";
+
 /* Lead detail block for leads uploaded STRAIGHT to the pool (source=CSV_DIRECT).
 
    These leads never texted us — there is no conversation. The agent reads the
@@ -21,26 +23,56 @@ export const isPoolLead = (l: { source?: string } | null | undefined) =>
   !!l && (l.source === "CSV_DIRECT" || l.source === "COLD");
 export const isColdLead = (l: { source?: string } | null | undefined) => !!l && l.source === "COLD";
 
-/** Small pill that says how the lead got here. */
-export function SourceBadge({ source, className = "" }: { source?: string; className?: string }) {
-  if (source === "COLD") {
-    return (
-      <span className={`inline-flex items-center gap-1 rounded-full bg-pending/15 px-2 py-0.5 text-[11px] font-bold text-pending ${className}`}
-        title="Power Dialer: from an uploaded list — they never texted us and don't know us yet. Introduce yourself.">
-        <span aria-hidden>🧊</span>Power Dialer · never texted
-      </span>
-    );
-  }
-  const csv = source === "CSV_DIRECT";
+/* Lead type = which script the agent uses (Stan, 2026-12-01). Each type has its
+   own color everywhere a lead shows (offer popup, call screen pop, Lead Manager
+   card). A call-back keeps its type's color and adds "CALL-BACK". */
+export type LeadType = { key: "YES" | "POWER" | "LIST"; label: string; color: string; soft: string; hint: string };
+
+export function leadType(source?: string): LeadType {
+  if (source === "COLD")
+    return { key: "POWER", label: "POWER", color: "#2563EB", soft: "#DBEAFE",
+      hint: "Power Dialer list: they never texted us. Introduce yourself." };
+  if (source === "CSV_DIRECT")
+    return { key: "LIST", label: "LIST LEAD", color: "#EA580C", soft: "#FFEDD5",
+      hint: "Uploaded list: no text was sent. Call from your phone." };
+  return { key: "YES", label: "YES LEAD", color: "#16A34A", soft: "#DCFCE7",
+    hint: "They texted us back. They asked for this call." };
+}
+
+/** Big colored bar for the top of a lead popup / card. */
+export function LeadTypeBar({ source, callback, right, className = "" }: {
+  source?: string; callback?: boolean; right?: ReactNode; className?: string;
+}) {
+  const t = leadType(source);
   return (
-    <span
-      className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-semibold ${
-        csv ? "bg-accent/12 text-accent" : "bg-success/12 text-success"
-      } ${className}`}
-      title={csv ? "Uploaded to the pool — no text was sent. Call by phone." : "Replied to our text"}
-    >
-      <span aria-hidden>{csv ? "📋" : "💬"}</span>
-      {csv ? "From list · call" : "Replied"}
+    <div data-testid="lead-type" data-type={t.key} className={`flex items-center gap-2.5 ${className}`}
+      style={{ background: t.color, color: "#fff", padding: "10px 20px" }}>
+      <div className="min-w-0">
+        <div className="font-extrabold tracking-wide" style={{ fontSize: 18, lineHeight: 1.15 }}>
+          {t.label}
+          {callback && (
+            <span className="ml-2 rounded-md px-1.5 py-0.5 align-middle"
+              style={{ background: "#fff", color: t.color, fontSize: 12, letterSpacing: ".04em" }}>
+              CALL-BACK
+            </span>
+          )}
+        </div>
+        <div style={{ fontSize: 12, opacity: 0.92, marginTop: 2 }}>
+          {callback ? "Call-back: they've heard from us before. " : ""}{t.hint}
+        </div>
+      </div>
+      {right && <div className="ml-auto flex-shrink-0">{right}</div>}
+    </div>
+  );
+}
+
+/** Small colored pill with the lead type (lists). */
+export function SourceBadge({ source, callback, className = "" }: { source?: string; callback?: boolean; className?: string }) {
+  const t = leadType(source);
+  return (
+    <span className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-bold ${className}`}
+      style={{ background: t.soft, color: t.color }} title={t.hint}>
+      {t.label}{callback ? " · CALL-BACK" : ""}
     </span>
   );
 }

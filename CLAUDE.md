@@ -35,7 +35,8 @@ http://127.0.0.1:5500/login.html (admin@local.test / Admin123!, agent@local.test
 | Auto Dialer `/sms/#/dialer` | same as SMS Manager |
 | HealthSherpa Auth `/sms/#/healthsherpa` | everyone signed in (server scopes rows) |
 | └ its Text campaigns tab | super_admin, admin (tenant_admin/admin) and head manage; managers + the campaign's HealthSherpa agent can view |
-| Text campaigns, Expenses, Power Dialer `/sms/#/cold` | super_admin (+ dev) |
+| Text campaigns, Expenses | super_admin (+ dev) |
+| Power Dialer `/sms/#/cold` | super_admin, head (+ dev) — `canSeePowerDialer` |
 
 Sidebar links come from THREE places — change all that apply: static `.html`
 pages, `prefs-extras.js` / `services/error-boundary.js` (injected links), and
@@ -64,6 +65,11 @@ pages, `prefs-extras.js` / `services/error-boundary.js` (injected links), and
   `_ready_agents` give each call to its own-only agents first, so "both" agents stay free for
   texting calls; texting callers / YES answers are first in `queue_order`, and a texting
   caller waiting while any "both" agent is on the line pauses cold dialing.
+- **Lead type colors** (Stan, 2026-12-01; each type = its own script): `LeadDetails.leadType` /
+  `LeadTypeBar` on the offer popup, call screen pop and Lead Manager card — YES LEAD green
+  (`source` REPLY), POWER blue (COLD), LIST LEAD orange (CSV_DIRECT). A call-back keeps its
+  type's color + "CALL-BACK" (`service.is_callback`: they rang us, or an earlier call reached a
+  person who never got an agent).
 - **Dial** button opens the manual dial drawer (call any number from the browser).
 
 ## SMS Manager (super_admin)
@@ -114,7 +120,7 @@ pages, `prefs-extras.js` / `services/error-boundary.js` (injected links), and
   threadpool (`_run`). Doing that once froze the whole app.
 - Without Telnyx keys (non-production) a simulator plays the carrier for testing.
 
-## Power Dialer (super_admin; was "Cold Calling") — `app/cold_dialer/`, page `/sms/#/cold`
+## Power Dialer (super_admin + head; was "Cold Calling") — `app/cold_dialer/`, page `/sms/#/cold`
 
 Manager's "Dialer Logic" PDF (2026-11-22). Lists we NEVER texted, uploaded as CSV and
 dialed by the portal. **Separate from the YES Auto Dialer** (own tables `cold_lists`,

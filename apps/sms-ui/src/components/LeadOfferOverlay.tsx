@@ -4,7 +4,7 @@ import { isAdmin } from "../lib/auth";
 import { getSocket } from "../lib/socket";
 import { freshStart } from "../lib/workMode";
 import { leadOfferedSound, unlockSound } from "../lib/sound";
-import { DetailGrid, SourceBadge, isPoolLead, type DetailField } from "./LeadDetails";
+import { DetailGrid, LeadTypeBar, isPoolLead, leadType, type DetailField } from "./LeadDetails";
 
 /* Global blocking lead-offer modal for the SMS app.
 
@@ -26,8 +26,9 @@ type Lead = {
   last_message: string | null;
   priority: string;
   status: string;
-  source?: string;          // REPLY | CSV_DIRECT
+  source?: string;          // REPLY | CSV_DIRECT | COLD
   details?: DetailField[];  // CSV_DIRECT: the uploaded row, in file order
+  callback?: boolean;       // they rang us / we're calling back
 };
 
 const POLL_MS = 5000;
@@ -146,8 +147,10 @@ export default function LeadOfferOverlay() {
     >
       <div
         className="overflow-hidden"
-        style={{ width: pool ? "min(500px, 94vw)" : "min(420px, 94vw)", background: "#fff", color: "#1A1F2A", borderRadius: 16, boxShadow: "0 24px 60px rgba(0,0,0,.35)", maxHeight: "92vh", overflowY: "auto" }}
+        style={{ width: pool ? "min(500px, 94vw)" : "min(420px, 94vw)", background: "#fff", color: "#1A1F2A", borderRadius: 16, boxShadow: "0 24px 60px rgba(0,0,0,.35)", maxHeight: "92vh", overflowY: "auto", border: `4px solid ${leadType(lead.source).color}` }}
       >
+        {/* Lead type (YES / POWER / LIST) — which script to use */}
+        <LeadTypeBar source={lead.source} callback={lead.callback} />
         {/* Light header bar — "New lead" with a person-add icon */}
         <div
           className="flex items-center gap-2.5"
@@ -159,7 +162,6 @@ export default function LeadOfferOverlay() {
             <path d="M17 9v6M14 12h6" />
           </svg>
           <h3 className="m-0 font-bold" style={{ fontSize: 15 }}>New lead</h3>
-          <SourceBadge source={lead.source} className="ml-auto" />
         </div>
         <div className="flex items-center gap-3" style={{ padding: "18px 20px 6px" }}>
           <div
