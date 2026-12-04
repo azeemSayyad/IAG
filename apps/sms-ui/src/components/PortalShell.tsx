@@ -98,6 +98,14 @@ function Icon({ name }: { name: string }) {
           <path d="M6 12v5c0 1.5 3 3 6 3s6-1.5 6-3v-5" />
         </svg>
       );
+    case "video":
+      // Meetings — camera; matches the static sidebar's injected Meetings icon.
+      return (
+        <svg {...common}>
+          <rect x="2" y="6" width="14" height="12" rx="2" />
+          <path d="m16 10 6-3v10l-6-3" />
+        </svg>
+      );
     case "broadcast":
       // DID Fleet — broadcast/signal tower; matches the static sidebar icon (error-boundary.js).
       return (
@@ -357,10 +365,11 @@ export default function PortalShell() {
     };
     refresh();
     const s = getSocket();
-    // Hand announcement nudges to the shared popup (public/announcements.js),
-    // which listens for the same window event the portal's api.js dispatches.
+    // Hand announcement + meeting nudges to the shared popups (announcements.js,
+    // meeting-reminder.js), which listen for the same window event the portal's api.js dispatches.
     const relay = (data: unknown) => {
-      if ((data as { kind?: string } | null)?.kind === "announcement") {
+      const kind = (data as { kind?: string } | null)?.kind;
+      if (kind === "announcement" || kind === "meeting") {
         window.dispatchEvent(new CustomEvent("launchpad:realtime:inapp_message", { detail: data }));
       }
     };
@@ -567,6 +576,15 @@ export default function PortalShell() {
                   <span className="sb-tip">Training</span>
                 </NavLink>
               )}
+              {/* Meetings — every role (static sidebar: prefs-extras.js). */}
+              <NavLink
+                to="/meetings"
+                className={({ isActive }) => `sb-item${isActive ? " active" : ""}`}
+                onClick={() => setNavOpen(false)}
+              >
+                <Icon name="video" />
+                <span className="sb-tip">Meetings</span>
+              </NavLink>
               {/* Expenses + Contacts are INTERNAL SPA routes, so they're NavLinks
                   rather than PortalLink hrefs — but they belong with the back-office
                   pages here, not in the Leads group. Mirrors the static sidebar

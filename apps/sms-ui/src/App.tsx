@@ -9,6 +9,7 @@ import SalesDashboard from "./pages/SalesDashboard";
 import Expenses from "./pages/Expenses";
 import Contacts from "./pages/Contacts";
 import Training from "./pages/Training";
+import Meetings from "./pages/Meetings";
 import HealthSherpa from "./pages/HealthSherpa";
 import {
   isAdmin,
@@ -58,6 +59,8 @@ export default function App() {
           path="/training"
           element={canSeeTraining() ? <Training /> : <Navigate to={home} replace />}
         />
+        {/* Meetings (Google Meet): every signed-in role; the server sends each user their own. */}
+        <Route path="/meetings" element={<Meetings />} />
         {/* HealthSherpa authorizations: every signed-in role (the server
             scopes rows — agents see their own + unassigned ones). */}
         <Route path="/healthsherpa" element={<HealthSherpa />} />

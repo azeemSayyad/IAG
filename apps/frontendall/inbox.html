@@ -8,7 +8,7 @@
 <link rel="apple-touch-icon" href="assets/apple-touch-icon.png"/>
 <script src="brand.js?v=2"></script>
 <script src="i18n-dict.js?v=2"></script>
-<script src="prefs-extras.js?v=42"></script>
+<script src="prefs-extras.js?v=43"></script>
 <script src="coach.js" defer></script>
 <script src="tour.js" defer></script>
 <link rel="preconnect" href="https://fonts.googleapis.com"/>
@@ -1993,7 +1993,7 @@ html[data-mode="dark"] .annd-foot{background:rgba(255,255,255,.02)}
   window.addEventListener('launchpad:realtime:inapp_message', function(ev){
     var d = (ev && ev.detail) || {};
     // Announcement nudges share this event; announcements.js handles them.
-    if(d.kind === 'announcement') return;
+    if(d.kind === 'announcement' || d.kind === 'meeting') return;
     var l = curLead();
     // Group message: same socket event, distinguished by group_id.
     if(d.group_id){

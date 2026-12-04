@@ -36,6 +36,7 @@ http://127.0.0.1:5500/login.html (admin@local.test / Admin123!, agent@local.test
 | HealthSherpa Auth `/sms/#/healthsherpa` | everyone signed in (server scopes rows) |
 | └ its Text campaigns tab | super_admin, admin (tenant_admin/admin) and head manage; managers + the campaign's HealthSherpa agent can view |
 | Text campaigns, Expenses | super_admin (+ dev) |
+| Meetings `/sms/#/meetings` | everyone signed in (own invites); super_admin (+ dev) manages |
 | Power Dialer `/sms/#/cold` | super_admin, head (+ dev) — `canSeePowerDialer` |
 
 Sidebar links come from THREE places — change all that apply: static `.html`
@@ -129,6 +130,17 @@ call → attaches when the recording lands (`store_recording` → `attach_new_re
 call → backup: the agent's own latest call if on or ended ≤ 10 min before, not marked a non-sale, not
 another sale's. Admin fixing the phone re-matches. Nothing found = sale saves, All Deals says "No
 recording". Old uploads are kept. Tests: `tests/unit/test_deal_call_recordings.py`.
+
+## Meetings — `app/meetings/`, page `pages/Meetings.tsx` (Stan, 2026-12-03, migration 085)
+
+Internal meetings on **Google Meet** (free; no Google API). super_admin pastes a Meet link (only
+`meet.google.com/<code>` is accepted), time, length, everyone (`user_ids` NULL) or picked people. Invited
+people get a Notifications row and a non-blocking reminder card on every page from 10 min before until the
+planned end (`apps/frontendall/meeting-reminder.js`, loaded by `prefs-extras.js` and `sms-ui/index.html`;
+bump its `?v=` in both). Past = Mark done, or by itself 30 min after the planned end. Over 60 min on free
+Meet: Edit → paste a new link, open pages update live (`inapp_message` kind `meeting`). Agents go Offline
+themselves; recordings are added by hand to Training. Tests: `tests/unit/test_meetings.py`,
+`.localpreview/verify-meetings.mjs` (against :8000, serve.py has no WebSockets).
 
 ## Power Dialer (super_admin + head; was "Cold Calling") — `app/cold_dialer/`, page `/sms/#/cold`
 

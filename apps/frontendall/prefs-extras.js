@@ -35,6 +35,13 @@
     (document.head || document.documentElement).appendChild(_ann);
   }
 
+  // Meeting reminder card (Google Meet), on every portal page.
+  if(!document.getElementById('mtgScript')){
+    var _mtg = document.createElement('script');
+    _mtg.id = 'mtgScript'; _mtg.src = '/meeting-reminder.js?v=1'; _mtg.defer = true;
+    (document.head || document.documentElement).appendChild(_mtg);
+  }
+
   try {
     var D = document.documentElement;
     // Apply the saved font-size on EVERY page. Many pages have no inline applier,
@@ -1859,6 +1866,23 @@
       wsBody.appendChild(a);
     }
 
+    // ===== Inject "Meetings" link for every role (Google Meet, SPA page) =====
+    function injectMeetingsLink(){
+      var wsBody = document.querySelector('#sbWorkspaces .sb-group-body');
+      if(!wsBody || wsBody.querySelector('a[href="/sms/#/meetings"]')) return;
+      var a = document.createElement('a');
+      a.className = 'sb-item';
+      a.href = '/sms/#/meetings';
+      a.id = 'navMeetings';
+      a.setAttribute('aria-label', 'Meetings');
+      a.innerHTML =
+        '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round">' +
+          '<rect x="2" y="6" width="14" height="12" rx="2"/><path d="m16 10 6-3v10l-6-3"/>' +
+        '</svg>' +
+        '<span class="sb-tip">Meetings</span>';
+      wsBody.appendChild(a);
+    }
+
     function normalizeWorkspaceOrder(){
       var wsBody = document.querySelector('#sbWorkspaces .sb-group-body');
       if(!wsBody) return;
@@ -1880,7 +1904,7 @@
         'applicant-inbox.html',
         'inbox.html', 'admin-inbox.html', 'my-team.html', 'team-performance.html',
         'dispositions.html', 'agent-performance.html', 'analytics.html',
-        'deals.html', 'compliance.html', '/sms/#/training'
+        'deals.html', 'compliance.html', '/sms/#/training', '/sms/#/meetings'
       ];
       ORDER.forEach(function(href){
         var el = wsBody.querySelector('a[href="' + href + '"]');
@@ -2106,6 +2130,7 @@
       // the top of the agent's regular Inbox (inbox.html). admin-inbox.html is a
       // redirect stub to inbox.html.
       injectTrainingLink();        // agents + admin-class + dev: the training program (SPA)
+      injectMeetingsLink();        // every role: Google Meet meetings (SPA)
       injectCeoForDev();           // dev: ensure CEO Dashboard on every page
       injectUploadForDev();        // dev: ensure Upload Leads on every page
       injectLeaderboardLink();
