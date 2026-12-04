@@ -137,7 +137,9 @@ Internal meetings on **Google Meet** (free; no Google API). super_admin pastes a
 `meet.google.com/<code>` is accepted), time, length, everyone (`user_ids` NULL) or picked people. Invited
 people get a Notifications row and a non-blocking reminder card on every page from 10 min before until the
 planned end (`apps/frontendall/meeting-reminder.js`, loaded by `prefs-extras.js` and `sms-ui/index.html`;
-bump its `?v=` in both). Past = Mark done, or by itself 30 min after the planned end. Over 60 min on free
+bump its `?v=` in both). The same script (one poll of `GET /meetings/open`) shows invited people a popup
+once per meeting (details, who created it and when; again if time/link change; not for the creator,
+`localStorage.ebMeetingSeen`) and a count on the sidebar Meetings link ("Live" while one runs) until done. Past = Mark done, or by itself 30 min after the planned end. Over 60 min on free
 Meet: Edit → paste a new link, open pages update live (`inapp_message` kind `meeting`). Agents go Offline
 themselves; recordings are added by hand to Training. Tests: `tests/unit/test_meetings.py`,
 `.localpreview/verify-meetings.mjs` (against :8000, serve.py has no WebSockets).

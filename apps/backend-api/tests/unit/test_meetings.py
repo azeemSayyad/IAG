@@ -32,7 +32,7 @@ def test_link_refused(raw):
 def test_only_super_admin_manages():
     for route in r.router.routes:
         gated = any(d.call is r._require_owner for d in route.dependant.dependencies)
-        assert gated == (route.path not in ("/meetings", "/meetings/reminders") or route.methods != {"GET"}), route.path
+        assert gated == (route.path not in ("/meetings", "/meetings/reminders", "/meetings/open") or route.methods != {"GET"}), route.path
     with pytest.raises(HTTPException):
         r._require_owner(SimpleNamespace(role="agent"))
 
@@ -161,3 +161,17 @@ def test_cancel(e):
     m = e.make(title="<b>Hi</b>")
     r.cancel_meeting(m.id, BackgroundTasks(), e.db, e.tid, e.boss)
     assert e.listed(e.boss)["upcoming"] == [] and e.notes(e.ann)[-1] == "Meeting cancelled: bHi/b"
+
+
+def test_open_list_for_popup_and_badge(e):
+    soon = e.make(start=5, title="Soon")
+    e.make(start=120, title="Later", user_ids=[e.ann.id])
+    opened = lambda u: {m["title"]: m for m in r.open_meetings(e.db, e.tid, u)}
+    ann = opened(e.ann)
+    assert set(ann) == {"Soon", "Later"} and set(opened(e.bob)) == {"Soon"}
+    assert ann["Soon"]["remind"] and not ann["Later"]["remind"]
+    assert ann["Soon"]["host"] == "A T" and ann["Soon"]["created_at"] and not ann["Soon"]["by_me"]
+    assert opened(e.boss)["Soon"]["by_me"]               # creator gets no popup
+    soon.ended_at = datetime.now(timezone.utc)            # done: off the badge
+    e.db.commit()
+    assert set(opened(e.ann)) == {"Later"}

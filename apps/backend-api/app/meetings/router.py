@@ -203,6 +203,25 @@ def reminders(db: Session = Depends(get_db), tenant_id: str = Depends(get_tenant
             for m in rows if now < m.starts_at + timedelta(minutes=m.minutes)]
 
 
+@router.get("/open")
+def open_meetings(db: Session = Depends(get_db), tenant_id: str = Depends(get_tenant_id),
+                  user: User = Depends(get_current_active_user)):
+    """This user's meetings that aren't over yet: the sidebar count, the "you're invited"
+    popup (who created it and when) and the reminder card (`remind`)."""
+    now = _now()
+    rows = [m for m in (_mine(db, tenant_id, user)
+                        .filter(Meeting.ended_at.is_(None), Meeting.starts_at > now - timedelta(days=1))
+                        .order_by(Meeting.starts_at).all()) if not _is_past(m, now)]
+    hosts = {m.created_by for m in rows}
+    names = {u.id: _name(u) for u in db.query(User).filter(User.id.in_(hosts)).all()} if hosts else {}
+    return [{**_out(m, now, names.get(m.created_by, "")),
+             "starts_in": int((m.starts_at - now).total_seconds()),
+             "created_at": m.created_at.isoformat() if m.created_at else None,
+             "by_me": m.created_by == user.id,
+             "remind": m.starts_at <= now + REMIND_BEFORE and now < m.starts_at + timedelta(minutes=m.minutes)}
+            for m in rows]
+
+
 @router.post("", status_code=status.HTTP_201_CREATED)
 def create_meeting(body: MeetingIn, bg: BackgroundTasks, db: Session = Depends(get_db),
                    tenant_id: str = Depends(get_tenant_id), user: User = Depends(_require_owner)):

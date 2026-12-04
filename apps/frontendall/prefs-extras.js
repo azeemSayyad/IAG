@@ -38,7 +38,7 @@
   // Meeting reminder card (Google Meet), on every portal page.
   if(!document.getElementById('mtgScript')){
     var _mtg = document.createElement('script');
-    _mtg.id = 'mtgScript'; _mtg.src = '/meeting-reminder.js?v=1'; _mtg.defer = true;
+    _mtg.id = 'mtgScript'; _mtg.src = '/meeting-reminder.js?v=2'; _mtg.defer = true;
     (document.head || document.documentElement).appendChild(_mtg);
   }
 
