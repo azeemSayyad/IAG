@@ -389,6 +389,51 @@ async def dialer_settings(
     return data
 
 
+# ---- Admin actions on the live board (Auto Dialer page) ----
+
+@router.post("/voice/dialer/calls/{attempt_id}/hangup")
+async def admin_hangup_call(
+    attempt_id: str,
+    db: Session = Depends(get_db),
+    tenant_id: str = Depends(get_tenant_id),
+    user: User = Depends(_require_manager),
+):
+    """End a live call — the same as the agent pressing Hang up."""
+    try:
+        out, events = await _run(service.admin_hangup, db, tenant_id, attempt_id)
+    except ValueError as exc:
+        msg = str(exc)
+        raise HTTPException(status_code=404 if msg == "not_found" else 409,
+                            detail="Call not found" if msg == "not_found" else msg)
+    _audit(tenant_id, user, "dialer_admin_hangup", {"attempt_id": attempt_id}, "voice_call")
+    await _flush(events)
+    await emit_to_tenant(tenant_id, "voice:dialer_updated", {"reason": "admin_hangup"})
+    return out
+
+
+@router.post("/voice/dialer/agents/{user_id}/logout")
+async def admin_logout_agent(
+    user_id: str,
+    body: dict = Body(default={}),
+    db: Session = Depends(get_db),
+    tenant_id: str = Depends(get_tenant_id),
+    user: User = Depends(_require_manager),
+):
+    """Take an agent offline (no leads, no calls) with an optional message to them."""
+    message = str((body or {}).get("message") or "")
+    try:
+        out, events = await _run(service.admin_logout, db, tenant_id, user, user_id, message)
+    except ValueError as exc:
+        msg = str(exc)
+        raise HTTPException(status_code=404 if msg == "not_found" else 409,
+                            detail="Agent not found" if msg == "not_found" else msg)
+    _audit(tenant_id, user, "dialer_admin_logout",
+           {"agent_user_id": user_id, "message": message[:service.LOGOUT_MESSAGE_MAX] or None}, "sms_queue_agent")
+    await _flush(events)
+    await emit_to_tenant(tenant_id, "voice:dialer_updated", {"reason": "admin_logout"})
+    return out
+
+
 # ---- Opted out (Do-Not-Call list) ----
 
 @router.get("/voice/dialer/optouts")

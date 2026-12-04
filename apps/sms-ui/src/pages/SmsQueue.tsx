@@ -191,6 +191,8 @@ export default function SmsQueue() {
   const [muted, setMutedState] = useState(false);
   const [stats, setStats] = useState<Stats | null>(null);
   const [apptOpen, setApptOpen] = useState(false);
+  // An admin logged me out (Auto Dialer page) — who, and their optional message.
+  const [loggedOut, setLoggedOut] = useState<{ by: string; message: string | null } | null>(null);
   const [apptLocal, setApptLocal] = useState("");
   const [, setTick] = useState(0); // 1s ticker for the break timer
   const chatEndRef = useRef<HTMLDivElement>(null);
@@ -265,8 +267,13 @@ export default function SmsQueue() {
       refresh();
     };
     const plain = ["sms:lead_accepted", "sms:lead_dispositioned", "sms:queue_updated"];
+    const onLoggedOut = (d: { by?: string; message?: string | null }) => {
+      setLoggedOut({ by: d?.by || "An admin", message: d?.message || null });
+      refresh();
+    };
     s.on("sms:lead_assigned", onAssigned);
     s.on("sms:new_message", onMessage);
+    s.on("voice:logged_out", onLoggedOut);
     plain.forEach((e) => s.on(e, nudge));
     window.addEventListener("voice:card", nudge);
     return () => {
@@ -274,6 +281,7 @@ export default function SmsQueue() {
       window.removeEventListener("voice:card", nudge);
       s.off("sms:lead_assigned", onAssigned);
       s.off("sms:new_message", onMessage);
+      s.off("voice:logged_out", onLoggedOut);
       plain.forEach((e) => s.off(e, nudge));
     };
   }, [refresh]);
@@ -984,6 +992,26 @@ export default function SmsQueue() {
           </div>
           ))}
       </div>
+
+      {/* An admin logged this agent out (Auto Dialer page), with their optional message */}
+      {loggedOut && (
+        <div className="fixed inset-0 z-[9600] flex items-center justify-center bg-black/40 p-4" role="dialog" aria-modal="true">
+          <div className="glass w-full max-w-sm rounded-2xl bg-white p-5">
+            <h3 className="mb-1 text-lg font-semibold text-ink">You were logged out</h3>
+            <p className="text-sm text-ink-muted">
+              <b className="text-ink">{loggedOut.by}</b> took you offline — no leads or calls will come to you now.
+            </p>
+            {loggedOut.message && (
+              <div className="mt-3 whitespace-pre-wrap rounded-xl bg-accent/8 px-3 py-2.5 text-sm text-ink">“{loggedOut.message}”</div>
+            )}
+            <p className="mt-3 text-xs text-ink-faint">When you're ready, choose Leads or Dialer again to start.</p>
+            <div className="mt-4 flex justify-end">
+              <button onClick={() => setLoggedOut(null)} autoFocus
+                className="rounded-lg bg-accent px-4 py-2 text-sm font-semibold text-white hover:bg-accent-hover">OK</button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Appointment date/time picker (for "Appointment Set") */}
       {apptOpen && (

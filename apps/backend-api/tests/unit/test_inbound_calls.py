@@ -271,3 +271,97 @@ def test_is_callback_marks_lead_popup(env):
     assert service.is_callback(db, att(direction="outbound", status="CONNECTED",
                                        created_at=t0 + timedelta(minutes=4))) is True
     assert service.is_callback(db, None) is False
+
+
+# ---------------------------------------------------------------- admin actions (Auto Dialer page)
+# Stan, 2026-12-04: the admin can end a live call and log an agent out; Listen
+# vanished on long calls because Live calls only looked at the 30 newest attempts.
+
+def _admin(e):
+    from app.models.user import User
+
+    u = User(tenant_id=uuid.UUID(e.tenant), email=f"boss-{uuid.uuid4().hex[:6]}@t.test", password_hash="x",
+             first_name="Stan", last_name="L", role="super_admin", status="active")
+    e.db.add(u)
+    e.db.flush()
+    return u
+
+
+def test_a_long_call_stays_in_live_calls_after_many_newer_dials(env):
+    from datetime import timedelta
+
+    from app.models.sms import VoiceCallAttempt
+
+    env.agent("Amy")
+    _, _, att = _call(env)
+    assert att.status == "CONNECTED"
+    att.created_at = datetime.now(timezone.utc) - timedelta(minutes=20)   # a long call
+    for i in range(40):                                                   # the Power Dialer kept dialing
+        env.db.add(VoiceCallAttempt(tenant_id=uuid.UUID(env.tenant), phone_number=f"+1305555{i:04d}",
+                                    status="NO_ANSWER"))
+    env.db.commit()
+    ov = service.overview(env.db, env.tenant)
+    assert str(att.id) not in {r["id"] for r in ov["recent"]}            # the old list lost it…
+    live = [r for r in ov["live"] if r["id"] == str(att.id)]
+    assert live and live[0]["status"] == "CONNECTED"                      # …the live list keeps it
+    assert all(r["status"] in service.LIVE_STATUSES for r in ov["live"])
+
+
+def test_admin_hangup_ends_the_call_like_the_agents_hang_up(env, monkeypatch):
+    monkeypatch.setattr(service.telnyx, "simulating", lambda: False)
+    env.agent("Amy")
+    _, _, att = _call(env)
+    out, _ = service.admin_hangup(env.db, env.tenant, str(att.id))
+    assert out == {"ok": True} and att.call_uuid in env.hangups
+    # The carrier's "completed" event closes it, exactly as after the agent's own Hang up.
+    assert att.status == "CONNECTED"
+    with pytest.raises(ValueError, match="not_found"):
+        service.admin_hangup(env.db, env.tenant, str(uuid.uuid4()))
+
+
+def test_admin_hangup_closes_a_call_the_carrier_no_longer_has(env, monkeypatch):
+    monkeypatch.setattr(service.telnyx, "simulating", lambda: False)
+
+    def gone(leg):
+        raise service.telnyx.TelnyxError("call not found")
+
+    env.agent("Amy")
+    _, _, att = _call(env)
+    monkeypatch.setattr(service.telnyx, "hangup", gone)
+    out, _ = service.admin_hangup(env.db, env.tenant, str(att.id))
+    assert out["closed"] and att.status == "COMPLETED" and att.ended_at is not None
+    with pytest.raises(ValueError, match="already ended"):
+        service.admin_hangup(env.db, env.tenant, str(att.id))
+
+
+def test_admin_logout_takes_the_agent_offline_with_a_message(env):
+    from app.models.notification import Notification
+
+    amy, a = env.agent("Amy")
+    boss = _admin(env)
+    out, events = service.admin_logout(env.db, env.tenant, boss, str(amy.id), "  Please take your\nbreak now  ")
+    env.db.refresh(a)
+    assert out["ok"] and a.status == "OFFLINE" and a.voice_ready is False
+    assert "leg-Amy" in env.hangups and a.voice_leg_uuid is None          # their phone line closed
+    told = [e for e in events if e["event"] == "voice:logged_out"]
+    assert told and told[0]["id"] == str(amy.id) and told[0]["to"] == "agent"
+    assert told[0]["data"] == {"by": "Stan L", "message": "Please take your break now"}
+    n = env.db.query(Notification).filter(Notification.user_id == amy.id).one()
+    assert "Stan L logged you out" in n.title and n.body == "Please take your break now"
+
+
+def test_admin_logout_without_a_message_and_refused_mid_call(env):
+    amy, a = env.agent("Amy")
+    bob, _ = env.agent("Bob")
+    boss = _admin(env)
+    _, events = service.admin_logout(env.db, env.tenant, boss, str(bob.id), "")
+    assert [e["data"]["message"] for e in events if e["event"] == "voice:logged_out"] == [None]
+
+    _, _, att = _call(env)
+    assert str(att.agent_user_id) == str(amy.id)
+    with pytest.raises(ValueError, match="on a call"):
+        service.admin_logout(env.db, env.tenant, boss, str(amy.id), "x")
+    env.db.refresh(a)
+    assert a.status != "OFFLINE"                                          # nobody cut off by surprise
+    with pytest.raises(ValueError, match="not_found"):
+        service.admin_logout(env.db, env.tenant, boss, "not-a-uuid", None)

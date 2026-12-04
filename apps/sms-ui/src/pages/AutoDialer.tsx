@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../lib/api";
 import { getAccessToken, isAdminClass, isOwner } from "../lib/auth";
 import { DialButton } from "../components/DialDrawer";
@@ -110,6 +110,7 @@ type Overview = {
   agents: AgentRow[];
   ready: ReadyLead[];
   recent: Attempt[];
+  live?: Attempt[]; // every call still live, however old (not just the 30 newest attempts)
 };
 
 type CallPage = { items: Attempt[]; has_more: boolean; counts: Record<string, number> };
@@ -927,6 +928,11 @@ export default function AutoDialer() {
   // "Stop calling" on one Waiting-to-call row: the row being confirmed + its message.
   const [stopId, setStopId] = useState<string | null>(null);
   const [stopMsg, setStopMsg] = useState<{ text: string; ok: boolean } | null>(null);
+  // Admin actions on the live board: end a call / take an agent offline.
+  const [hangId, setHangId] = useState<string | null>(null);
+  const [logoutId, setLogoutId] = useState<string | null>(null);
+  const [logoutNote, setLogoutNote] = useState("");
+  const [boardMsg, setBoardMsg] = useState<{ text: string; ok: boolean } | null>(null);
   const [hist, setHist] = useState<"all" | "talked" | "sales" | "missed">("all");
   // One period for the whole page: the stats card and the Called list.
   const [period, setPeriod] = useState<Period>("today");
@@ -957,6 +963,38 @@ export default function AutoDialer() {
       await load();
     } catch (e) {
       setStopMsg({ text: e instanceof Error ? e.message : String(e), ok: false });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const hangUp = async (a: Attempt) => {
+    setBusy(true);
+    try {
+      await api(`/voice/dialer/calls/${a.id}/hangup`, { method: "POST" });
+      setBoardMsg({ text: `Call with ${a.customer_name || formatPhone(a.phone_number)} ended.`, ok: true });
+      setHangId(null);
+      await load();
+    } catch (e) {
+      setBoardMsg({ text: e instanceof Error ? e.message : String(e), ok: false });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const logOut = async (ag: AgentRow) => {
+    setBusy(true);
+    try {
+      await api(`/voice/dialer/agents/${ag.user_id}/logout`, {
+        method: "POST",
+        body: JSON.stringify({ message: logoutNote.trim() }),
+      });
+      setBoardMsg({ text: `${ag.name} is logged out — no more leads or calls until they start again.`, ok: true });
+      setLogoutId(null);
+      setLogoutNote("");
+      await load();
+    } catch (e) {
+      setBoardMsg({ text: e instanceof Error ? e.message : String(e), ok: false });
     } finally {
       setBusy(false);
     }
@@ -1092,11 +1130,14 @@ export default function AutoDialer() {
     setDraft({ ...draft, ...patch });
     setDirty(true);
   };
-  const flying = ov.recent.filter((a) => IN_FLIGHT.includes(a.status));
+  // Live calls come from `live` (every call still going on). `recent` is only the
+  // 30 newest attempts — a long call dropped out of it and vanished from here.
+  const liveSrc = ov.live ?? ov.recent;
+  const flying = liveSrc.filter((a) => IN_FLIGHT.includes(a.status));
   // Live = still ringing/being checked, or connected to an agent (on-call first).
-  const holding = ov.recent.filter((a) => a.status === "HOLDING" || a.status === "BRIDGING");
+  const holding = liveSrc.filter((a) => a.status === "HOLDING" || a.status === "BRIDGING");
   const live = [
-    ...ov.recent.filter((a) => a.status === "CONNECTED"),
+    ...liveSrc.filter((a) => a.status === "CONNECTED"),
     ...holding,
     ...flying,
   ];
@@ -1253,6 +1294,12 @@ export default function AutoDialer() {
           title="Agents"
           sub={`${waitingAgents} waiting on the line · ${onCall} on a call`}
         >
+          {boardMsg && (
+            <div className={`mb-3 flex items-start gap-2 rounded-lg px-3 py-2 text-sm font-medium ${boardMsg.ok ? "bg-success/12 text-success" : "bg-danger/10 text-danger"}`}>
+              <span className="flex-1">{boardMsg.text}</span>
+              <button onClick={() => setBoardMsg(null)} className="text-xs opacity-70 hover:opacity-100">✕</button>
+            </div>
+          )}
           {ov.agents.length === 0 ? (
             <Empty>No agent is working right now.</Empty>
           ) : (
@@ -1260,7 +1307,8 @@ export default function AutoDialer() {
               {ov.agents.map((a) => {
                 const st = AGENT_STATE[a.state];
                 return (
-                  <li key={a.user_id} className="flex items-center gap-3 py-2.5">
+                  <Fragment key={a.user_id}>
+                  <li className="flex items-center gap-3 py-2.5">
                     <span className={`h-2.5 w-2.5 flex-shrink-0 rounded-full ${st.dot} ${a.state === "on_call" ? "animate-pulse" : ""}`} />
                     <span className="min-w-0 flex-1 truncate text-sm font-semibold text-ink">
                       {a.name}
@@ -1281,7 +1329,43 @@ export default function AutoDialer() {
                     ) : (
                       <span className={`text-sm ${st.tone}`}>{st.label}</span>
                     )}
+                    {logoutId !== a.user_id && (
+                      <button
+                        onClick={() => { setLogoutId(a.user_id); setLogoutNote(""); setBoardMsg(null); }}
+                        disabled={busy || a.state === "on_call"}
+                        title={a.state === "on_call" ? "On a call — hang the call up first (Live calls)" : "Take this agent offline: no more leads or calls"}
+                        className="flex-shrink-0 rounded-lg px-2 py-1 text-xs font-semibold text-danger hover:bg-danger/10 disabled:cursor-not-allowed disabled:opacity-40"
+                      >
+                        Log out
+                      </button>
+                    )}
                   </li>
+                  {logoutId === a.user_id && (
+                    <li className="pb-3">
+                      <div className="rounded-xl border border-danger/30 bg-danger/5 p-3">
+                        <div className="text-sm font-semibold text-ink">Log out {a.name}?</div>
+                        <div className="mt-0.5 text-xs text-ink-muted">
+                          They stop getting leads and calls. A lead they are working stays theirs. They can start again from Lead Manager.
+                        </div>
+                        <textarea
+                          value={logoutNote}
+                          onChange={(e) => setLogoutNote(e.target.value.slice(0, 300))}
+                          rows={2}
+                          placeholder="Message to the agent (optional) — e.g. Please take your break now"
+                          className="mt-2 w-full resize-none rounded-lg border border-hairline bg-white px-2.5 py-1.5 text-sm text-ink outline-none focus:border-accent"
+                        />
+                        <div className="mt-2 flex items-center gap-2">
+                          <button onClick={() => logOut(a)} disabled={busy}
+                            className="rounded-lg bg-danger px-3 py-1.5 text-xs font-bold text-white hover:opacity-90 disabled:opacity-50">
+                            {busy ? "Logging out…" : "Log out"}
+                          </button>
+                          <button onClick={() => { setLogoutId(null); setLogoutNote(""); }} className="px-1 text-xs text-ink-faint hover:text-ink">Cancel</button>
+                          <span className="ml-auto text-[11px] text-ink-faint">{logoutNote.length}/300</span>
+                        </div>
+                      </div>
+                    </li>
+                  )}
+                  </Fragment>
                 );
               })}
             </ul>
@@ -1319,6 +1403,28 @@ export default function AutoDialer() {
                   </div>
                   {a.status === "CONNECTED" && (
                     <ListenIn attemptId={a.id} agentName={a.agent_name} listeners={a.listeners || []} />
+                  )}
+                  {(a.status === "CONNECTED" || a.status === "HOLDING" || a.status === "BRIDGING") && (
+                    <div className="mt-2">
+                      {hangId === a.id ? (
+                        <span className="inline-flex flex-wrap items-center gap-1.5">
+                          <span className="text-xs font-semibold text-ink">
+                            {a.status === "CONNECTED" ? "End this call for the client and the agent?" : "End this caller's call?"}
+                          </span>
+                          <button onClick={() => hangUp(a)} disabled={busy}
+                            className="rounded-lg bg-danger px-2.5 py-1 text-xs font-bold text-white hover:opacity-90 disabled:opacity-50">
+                            {busy ? "Hanging up…" : "Hang up"}
+                          </button>
+                          <button onClick={() => setHangId(null)} className="px-1 text-xs text-ink-faint hover:text-ink">Cancel</button>
+                        </span>
+                      ) : (
+                        <button onClick={() => { setHangId(a.id); setBoardMsg(null); }} disabled={busy}
+                          title={a.status === "CONNECTED" ? "End the call — like the agent pressing Hang up; the agent then marks a result" : "End this caller's call"}
+                          className="rounded-lg border border-danger/30 bg-white px-2.5 py-1 text-xs font-semibold text-danger hover:bg-danger/10 disabled:opacity-50">
+                          📞 Hang up
+                        </button>
+                      )}
+                    </div>
                   )}
                   {ov.simulate && ov.sim_mode === "manual" && a.status !== "CONNECTED" && (
                     <div className="mt-2 flex flex-wrap items-center gap-1.5">

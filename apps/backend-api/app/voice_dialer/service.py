@@ -1827,6 +1827,103 @@ def hangup_customer(db: Session, tenant_id, user_id: str) -> dict:
     return {"ok": True}
 
 
+# ---- Admin actions (Auto Dialer page) ------------------------------------------------
+
+ADMIN_HANGUP_STATUSES = ("CONNECTED", "HOLDING", "BRIDGING")
+
+
+def admin_hangup(db: Session, tenant_id, attempt_id) -> tuple[dict, list[dict]]:
+    """An admin ends a live call (with an agent, or a caller on hold). Exactly
+    the agent's own Hang up: the client's leg is hung up and the carrier's
+    "completed" event closes the call the usual way — the agent then marks a
+    result as after any call. If the carrier no longer has the call (it ended
+    and the event was lost), the record is closed here so it stops showing live."""
+    att = find_attempt(db, attempt_id, None)
+    if att is None or str(att.tenant_id) != str(tenant_id):
+        raise ValueError("not_found")
+    if att.status not in ADMIN_HANGUP_STATUSES:
+        raise ValueError("That call has already ended")
+    if telnyx.simulating() or str(att.call_uuid or "").startswith("sim-"):
+        from app.voice_dialer import simulator
+
+        return {"ok": True}, simulator.hangup(db, att)
+    try:
+        if not att.call_uuid:
+            raise telnyx.TelnyxError("no call id")
+        telnyx.hangup(att.call_uuid)
+    except telnyx.TelnyxError as exc:
+        logger.warning("admin hangup: carrier refused %s (%s) — closing the record", att.id, exc)
+        from app.voice_dialer import monitor
+
+        now = _now()
+        events = monitor.end_for_attempts(db, [att.id])
+        att.status = "COMPLETED"
+        att.ended_at = att.ended_at or now
+        att.error = att.error or "ended by an admin (the carrier no longer had the call)"
+        if att.connected_at and att.duration_seconds is None:
+            att.duration_seconds = int((now - att.connected_at).total_seconds())
+        db.commit()
+        return {"ok": True, "closed": True}, events
+    return {"ok": True}, []
+
+
+LOGOUT_MESSAGE_MAX = 300
+
+
+def admin_logout(db: Session, tenant_id, admin, user_id: str, message: str | None = None) -> tuple[dict, list[dict]]:
+    """An admin takes an agent offline: no more pool leads, no more calls, their
+    phone line closed, an open break ended — what the idle reaper does, on
+    purpose. A lead they were only offered goes back to the pool; one they are
+    working stays on their list. Refused while they are on a call (hang the
+    call up first, so nobody is cut off by surprise). They get a popup (if the
+    page is open) and a notification, with the admin's optional message."""
+    from app.models.user import User
+    from app.voice_dialer import manual
+
+    try:
+        uid = uuid.UUID(str(user_id))
+    except (ValueError, TypeError):
+        raise ValueError("not_found")
+    agent_user = db.query(User).filter(User.id == uid, User.tenant_id == tenant_id).first()
+    if agent_user is None:
+        raise ValueError("not_found")
+    name = f"{agent_user.first_name or ''} {agent_user.last_name or ''}".strip() or agent_user.email
+    on_call = (
+        db.query(VoiceCallAttempt.id)
+        .filter(VoiceCallAttempt.tenant_id == tenant_id, VoiceCallAttempt.agent_user_id == agent_user.id,
+                VoiceCallAttempt.status == "CONNECTED")
+        .first()
+    )
+    if on_call is not None or manual.live_call(db, agent_user.id) is not None:
+        raise ValueError(f"{name} is on a call — hang the call up first")
+    note = re.sub(r"\s+", " ", (message or "")).strip()[:LOGOUT_MESSAGE_MAX] or None
+
+    _out, events = qs.leave(db, str(tenant_id), str(agent_user.id))   # OFFLINE, voice off, offers back
+    brk = qs._open_break(db, str(tenant_id), str(agent_user.id))
+    if brk is not None:
+        brk.ended_at = _now()
+    db.commit()
+    events += drop_line(db, tenant_id, str(agent_user.id))
+    db.commit()
+
+    by = f"{admin.first_name or ''} {admin.last_name or ''}".strip() or admin.email
+    try:
+        from app.notifications.service import create_notification
+
+        create_notification(db, tenant_id, agent_user.id, type="system",
+                            title=re.sub(r"[<>&]", "", f"{by} logged you out of calls and leads")[:200],
+                            body=re.sub(r"[<>&]", "", note or "Go to Lead Manager to start again."),
+                            link="/sms/#/queue", resource_type="sms_queue_agent", commit=True)
+    except Exception as exc:  # the logout itself already happened
+        db.rollback()
+        logger.warning("admin logout: notification failed: %s", exc)
+    # The agent room (every tab of theirs), like a lead offer — the "user" target
+    # reaches only one socket per user and missed the open Lead Manager.
+    events.append(_evt("agent", agent_user.id, "voice:logged_out", {"by": by, "message": note}))
+    events.append(_evt("user", agent_user.id, "voice:line", {"ready": False}))
+    return {"ok": True, "name": name}, events + tick(db, tenant_id)
+
+
 # ---- Inbound call (client calls our number back) -----------------------------------
 
 def on_inbound_call(db: Session, tenant_id, from_raw: str, to_raw: str | None, leg_uuid: str) -> tuple[list[dict], list[dict]]:
@@ -2135,7 +2232,27 @@ def overview(db: Session, tenant_id, period: str = "today", date_from: str | Non
         "agents": _agents_board(db, tenant_id),
         "ready": ready,
         "recent": call_rows(db, recent),
+        # Every call still live, however long ago it started. The page used to
+        # pick live calls out of `recent` (the 30 newest attempts): with the
+        # Power Dialer's 3 dials per person, a long call fell out of those 30
+        # within minutes and vanished from Live calls — with its Listen button.
+        "live": call_rows(db, live_attempts(db, tenant_id)),
     }
+
+
+LIVE_STATUSES = ("DIALING", "RINGING", "ANSWERED", "HOLDING", "BRIDGING", "CONNECTED")
+
+
+def live_attempts(db: Session, tenant_id, limit: int = 100) -> list[VoiceCallAttempt]:
+    """Calls still going on (ringing, on hold, or with an agent). Housekeeping
+    closes any whose end event never came (3 h), so this stays short."""
+    return (
+        db.query(VoiceCallAttempt)
+        .filter(VoiceCallAttempt.tenant_id == tenant_id, VoiceCallAttempt.status.in_(LIVE_STATUSES))
+        .order_by(VoiceCallAttempt.created_at.desc())
+        .limit(limit)
+        .all()
+    )
 
 
 def call_rows(db: Session, attempts: list[VoiceCallAttempt]) -> list[dict]:

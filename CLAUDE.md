@@ -117,6 +117,16 @@ pages, `prefs-extras.js` / `services/error-boundary.js` (injected links), and
 - Also on this page: live calls + **Listen / whisper**, Called list with
   recordings, Opted-out list, Inbox (all texts + calls per phone), Client owners
   and inbound-call rules (owner first, hold queue, callback), dialing rules.
+- **Live calls** come from overview `live` (`service.live_attempts`: every call still live, any age),
+  NOT `recent` (30 newest attempts) — with the Power Dialer's 3 dials per person a long call fell
+  out of `recent` within minutes and vanished with its Listen button (Stan, 2026-12-04).
+- **Admin actions** (Stan, 2026-12-04; manager roles): **Hang up** on a live call
+  (`POST /voice/dialer/calls/{id}/hangup` → `service.admin_hangup`: same as the agent's Hang up —
+  the carrier's completed event closes it, the agent marks a result; a call the carrier no longer
+  has is closed locally) and **Log out** an agent (`POST /voice/dialer/agents/{user_id}/logout`,
+  optional `message` ≤ 300 → `admin_logout`: `qs.leave` + break closed + `drop_line`; refused while
+  they're on a call). The agent gets a popup on Lead Manager (`voice:logged_out` to the **agent**
+  room — `to:"user"` reaches only one socket) and a bell notification. Tests in `test_inbound_calls.py`.
 - Never run the synchronous dialer DB code directly in an `async` route — use the
   threadpool (`_run`). Doing that once froze the whole app.
 - Without Telnyx keys (non-production) a simulator plays the carrier for testing.
