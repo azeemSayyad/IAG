@@ -830,6 +830,10 @@ html[data-mode="dark"] .um-tag.mut{background:rgba(255,255,255,.08);color:#C9CFD
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M9 7h6"/><path d="M9 17h6"/><circle cx="6" cy="7" r="2"/><circle cx="18" cy="7" r="2"/><circle cx="6" cy="17" r="2"/><circle cx="18" cy="17" r="2"/><path d="M6 9v6M18 9v6"/></svg>
           Integrations
         </button>
+        <button class="set-nav-item" type="button" data-target="texting" data-admin-only>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12Z"/><path d="M8.5 12h.01M12 12h.01M15.5 12h.01"/></svg>
+          Texting
+        </button>
       </nav>
     </aside>
 
@@ -1513,6 +1517,22 @@ html[data-mode="dark"] .um-tag.mut{background:rgba(255,255,255,.08);color:#C9CFD
               <div class="lr-r"><button class="btn primary" type="button">Connect</button></div>
             </div>
           </div>
+        </div>
+
+        <!-- TEXTING PROVIDER (super admin) — Telnyx or Engage Cloud.
+             GET/POST /voice/texting/provider (app/voice_dialer/sms_gateway.py). -->
+        <div class="panel-section" data-section="texting" data-admin-only>
+          <div class="panel-head">
+            <h2>Texting</h2>
+            <p>Choose which company sends the portal&rsquo;s texts: campaigns, HealthSherpa texts and Inbox replies. Calls always go through Telnyx.</p>
+          </div>
+          <div class="list" id="txProviders"><div class="field-help">Loading&hellip;</div></div>
+          <div class="field-help" id="txNote" style="margin-top:14px;padding:12px 14px;border:1px solid var(--border-soft);border-radius:11px;background:var(--n98)">
+            <strong style="color:var(--text-strong)">What switching changes:</strong> only <strong style="color:var(--text-strong)">new</strong> conversations.
+            A client who is already texting with us keeps the number they know, so they never get a reply from a stranger&rsquo;s number.
+            Calls are not affected.
+          </div>
+          <div class="field-help" id="txWho" style="margin-top:8px"></div>
         </div>
 
       </div>
@@ -3783,6 +3803,8 @@ html[data-mode="dark"] .um-tag.mut{background:rgba(255,255,255,.08);color:#C9CFD
       setTimeout(function(){ try{ ok.focus(); }catch(_){ } }, 30);
     });
   }
+  window.__ebSettingsConfirm = confirmDialog;   // used by the Texting section
+  window.__ebSettingsToast = toast;
 
   // Save buttons. The PROFILE save persists the name to the backend (PATCH
   // /auth/me); personalization/notification prefs already auto-save to
@@ -4119,6 +4141,81 @@ html[data-mode="dark"] .um-tag.mut{background:rgba(255,255,255,.08);color:#C9CFD
    Connect / Disconnect controls and fabricated "Connected" statuses. */
 (function(){
   document.querySelectorAll('[data-target="integrations"],[data-section="integrations"]').forEach(function(el){ if(el && el.parentNode) el.parentNode.removeChild(el); });
+})();
+</script>
+<script>
+/* Settings → Texting: which provider texts NEW conversations (super admin + dev).
+   The server re-checks the role and refuses a provider that isn't set up. */
+(function(){
+  var role=''; try{ role=localStorage.getItem('ebRole')||''; }catch(_){}
+  if(role!=='super_admin' && role!=='dev'){
+    document.querySelectorAll('[data-target="texting"],[data-section="texting"]').forEach(function(el){ if(el.parentNode) el.parentNode.removeChild(el); });
+    return;
+  }
+  var API=window.__ebAPI, box=document.getElementById('txProviders'), who=document.getElementById('txWho');
+  if(!API || !box) return;
+  function esc(v){ return String(v==null?'':v).replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];}); }
+  function fmtNum(n){ var d=String(n||'').replace(/\D/g,'').slice(-10); return d.length===10 ? '('+d.slice(0,3)+') '+d.slice(3,6)+'-'+d.slice(6) : esc(n); }
+  function note(msg, kind){ if(window.__ebSettingsToast) window.__ebSettingsToast(msg, kind); }
+  var busy=false;
+
+  function render(d){
+    box.innerHTML = (d.providers||[]).map(function(p){
+      var on = p.id===d.active;
+      var pill = on ? '<span class="pill ok"><span class="pd"></span>Sending new texts</span>'
+        : p.ready ? '<span class="pill off"><span class="pd"></span>Ready</span>'
+        : '<span class="pill warn"><span class="pd"></span>Not set up</span>';
+      var nums = (p.numbers||[]);
+      var meta = [];
+      meta.push('<span><strong>'+nums.length+'</strong> texting number'+(nums.length===1?'':'s')+'</span>');
+      meta.push('<span>Replies: '+esc(p.replies||'')+'</span>');
+      if(p.id==='telnyx') meta.push('<span>Also handles all calls</span>');
+      if(p.simulating) meta.push('<span>Test mode (simulator, nothing real is sent)</span>');
+      var extra = '';
+      if(nums.length) extra += '<div class="lr-meta" style="margin-top:2px">'+nums.map(fmtNum).join(' &middot; ')+'</div>';
+      if(!p.ready && (p.missing||[]).length) extra += '<div class="lr-meta" style="color:#7C5E2F">Missing server settings: '+p.missing.map(esc).join(', ')+'</div>';
+      var btn = on ? '' : '<button class="btn primary" type="button" data-use="'+esc(p.id)+'"'+(p.ready?'':' disabled title="Not set up yet"')+'>Use for texting</button>';
+      return '<div class="list-row'+(on?' lr-row-current':'')+'">'
+        +'<div class="lr-l"><div class="lr-title">'+esc(p.label)+' '+pill+'</div><div class="lr-meta">'+meta.join('<span>&bull;</span>')+'</div>'+extra+'</div>'
+        +'<div class="lr-r">'+btn+'</div></div>';
+    }).join('');
+    who.textContent = d.set_by || d.set_at
+      ? 'Last changed'+(d.set_by?' by '+d.set_by:'')+(d.set_at?' on '+new Date(d.set_at).toLocaleString():'')+'.'
+      : '';
+  }
+
+  function load(){
+    if(API.clearCache) API.clearCache();
+    return API.get('/voice/texting/provider').then(render).catch(function(e){
+      box.innerHTML='<div class="field-help">Could not load texting settings: '+esc((e&&e.message)||'error')+'</div>';
+    });
+  }
+
+  box.addEventListener('click', function(ev){
+    var b = ev.target.closest('[data-use]');
+    if(!b || busy || b.disabled) return;
+    var id=b.getAttribute('data-use'), label = id==='engage' ? 'Engage Cloud' : 'Telnyx';
+    var ask = window.__ebSettingsConfirm ? window.__ebSettingsConfirm({
+      title: 'Send new texts with '+label+'?',
+      message: 'New conversations and campaign texts will go out from '+label+' numbers. Clients already texting keep the number they know. Calls stay on Telnyx.',
+      confirmLabel: 'Switch to '+label
+    }) : Promise.resolve(window.confirm('Send new texts with '+label+'?'));
+    ask.then(function(yes){
+      if(!yes) return;
+      busy=true; b.disabled=true;
+      API.post('/voice/texting/provider', {provider:id}).then(function(d){
+        render(d); note('New texts now go out with '+label);
+      }).catch(function(e){
+        note('Not switched: '+((e&&e.message)||'error'),'danger'); load();
+      }).then(function(){ busy=false; });
+    });
+  });
+
+  var nav=document.querySelector('.set-nav-item[data-target="texting"]');
+  var loaded=false;
+  function maybeLoad(){ if(!loaded){ loaded=true; load(); } }
+  if(nav) nav.addEventListener('click', maybeLoad);
+  if((location.hash||'')==='#texting') maybeLoad();
 })();
 </script>
 </body>

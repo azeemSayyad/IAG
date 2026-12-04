@@ -434,6 +434,42 @@ async def admin_logout_agent(
     return out
 
 
+# ---- Texting provider (Settings → Texting; super admin) ----
+# Which provider texts NEW conversations — Telnyx or Engage Cloud (sms_gateway).
+# Calls always stay on Telnyx. The token never leaves the server.
+
+@router.get("/voice/texting/provider")
+async def texting_provider_get(
+    db: Session = Depends(get_db),
+    tenant_id: str = Depends(get_tenant_id),
+    _user: User = Depends(require_role("super_admin")),
+):
+    from app.voice_dialer import sms_gateway
+
+    return await _run(sms_gateway.status, db, tenant_id)
+
+
+@router.post("/voice/texting/provider")
+async def texting_provider_set(
+    body: dict = Body(...),
+    db: Session = Depends(get_db),
+    tenant_id: str = Depends(get_tenant_id),
+    user: User = Depends(require_role("super_admin")),
+):
+    from app.voice_dialer import sms_gateway
+
+    provider = str((body or {}).get("provider") or "")
+    before = await _run(sms_gateway.active, db, tenant_id)
+    try:
+        data = await _run(sms_gateway.set_active, db, tenant_id, provider, user.id)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    if before != data["active"]:
+        _audit(tenant_id, user, "texting_provider_changed", {"from": before, "to": data["active"]}, "tenant")
+        logger.warning("texting provider changed %s -> %s by %s", before, data["active"], user.id)
+    return data
+
+
 # ---- Opted out (Do-Not-Call list) ----
 
 @router.get("/voice/dialer/optouts")

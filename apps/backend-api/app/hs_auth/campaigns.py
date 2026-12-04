@@ -72,7 +72,7 @@ from app.models.hs_auth import HsAuthBatch, HsAuthRequest, HsAuthRun, HsAutoHear
 from app.models.sms import SmsMessage, TextCampaignRecipient
 from app.models.user import User
 from app.voice_dialer import campaigns as vc
-from app.voice_dialer import replies, telnyx
+from app.voice_dialer import replies, sms_gateway, telnyx
 
 logger = logging.getLogger(__name__)
 ET = ZoneInfo("America/New_York")
@@ -351,11 +351,9 @@ def update(db: Session, c: HsTextCampaign, data: dict) -> None:
 def start(db: Session, c: HsTextCampaign) -> None:
     if c.status not in EDITABLE:
         raise CampaignError("This campaign can't be started", 409)
-    if not telnyx.simulating():
-        if not telnyx.available():
-            raise CampaignError("Texting is not set up (Telnyx is not configured)", 503)
-        if not vc.senders():
-            raise CampaignError("No sending numbers — set TELNYX_FROM_NUMBERS", 503)
+    why = sms_gateway.not_ready(db, c.tenant_id)
+    if why:
+        raise CampaignError(why, 503)
     c.status = "RUNNING"
     c.pause_reason = None
     c.started_at = c.started_at or _now()
@@ -711,7 +709,7 @@ def _last_from(db: Session, request_id) -> Optional[str]:
 
 
 def _send(db: Session, tenant_id, now: datetime) -> int:
-    numbers = vc.senders()
+    numbers = vc.senders(db, tenant_id)
     if not numbers:
         return 0
     budget = min(len(numbers), vc.daily_cap() - vc.sent_today(db, tenant_id))
@@ -749,12 +747,16 @@ def _send(db: Session, tenant_id, now: datetime) -> int:
 
     picks: list[HsCampaignText] = []
     used: set[str] = set()
+    batch = sms_gateway.Batch()
 
     def take(num: str) -> bool:
+        if not batch.room(num):
+            return False  # this provider's per-tick share is used (Engage Cloud: 1 send/s)
         if num in used or not vc.claim_number(num):
             used.add(num)
             return False
         used.add(num)
+        batch.add(num)
         return True
 
     for t in queued:
@@ -798,8 +800,8 @@ def _send(db: Session, tenant_id, now: datetime) -> int:
                 continue
             if c.status == "PAUSED" or not (replies.is_test_number(t.phone_number) or vc.in_hours(s, now, row.state)):
                 continue
-        num = t.from_number if t.from_number in numbers else vc.sender_for(
-            t.phone_number, numbers, _last_from(db, row.id), row.state)
+        num = t.from_number if (t.from_number in numbers or sms_gateway.can_send_from(t.from_number)) \
+            else vc.sender_for(t.phone_number, numbers, _last_from(db, row.id), row.state)
         if not take(num):
             continue
         t.from_number, t.status, t.sent_at = num, "SENDING", now
@@ -830,14 +832,22 @@ def _send(db: Session, tenant_id, now: datetime) -> int:
     for t in picks:
         row = db.query(HsAuthRequest).filter(HsAuthRequest.id == t.request_id).first()
         try:
-            t.provider_message_id = telnyx.send_sms(from_=t.from_number, to=t.phone_number, text=t.body, webhook_url=hook)
-            t.status = "DELIVERED" if telnyx.simulating() else "SENT"
+            res = sms_gateway.send(from_=t.from_number, to=t.phone_number, text=t.body, webhook_url=hook)
+            t.provider_message_id = res.message_id
+            t.status = "DELIVERED" if res.simulated else "SENT"
             if t.status == "DELIVERED":
                 t.delivered_at = _now()
             sent += 1
             _after_sent(row, t)
-        except telnyx.SendError as exc:
-            _failed(db, t, row, exc.code, str(exc))
+        except sms_gateway.SendError as exc:
+            if exc.retryable:
+                # Certainly never left us (provider rate limit / unreachable): back in
+                # line. A blast row goes back to QUEUED so the queued-text loop sends it.
+                t.status, t.sent_at = "QUEUED", None
+                if t.kind == "BLAST" and row is not None and row.convo == "BLAST_SENT":
+                    row.convo = "QUEUED"
+            else:
+                _failed(db, t, row, exc.code, str(exc))
         db.commit()
     return sent
 
@@ -925,7 +935,7 @@ def _failed(db: Session, t: HsCampaignText, row: Optional[HsAuthRequest], code: 
 
 
 def on_status(db: Session, st: dict) -> bool:
-    """A Telnyx delivery report (already parsed by telnyx.message_status).
+    """A delivery report (Telnyx webhook or Engage Cloud poll, already normalized).
     True when it was one of ours."""
     t = db.query(HsCampaignText).filter(HsCampaignText.provider_message_id == st["id"]).first()
     if t is None:
@@ -933,7 +943,7 @@ def on_status(db: Session, st: dict) -> bool:
     if st["status"] == "delivered":
         t.status = "DELIVERED"
         t.delivered_at = t.delivered_at or _now()
-    elif st["status"] == "failed" and t.status != "DELIVERED":
+    elif st["status"] == "failed" and t.status not in ("DELIVERED", "FAILED", "SKIPPED"):
         row = db.query(HsAuthRequest).filter(HsAuthRequest.id == t.request_id).first()
         _failed(db, t, row, st.get("error_code"), st.get("error") or "Not delivered")
     db.commit()
@@ -1420,7 +1430,8 @@ def overview(db: Session, tenant_id, user: User) -> dict:
             HsAuthRequest.convo != "DNC").scalar() or 0),
         "sent_today": vc.sent_today(db, tenant_id),
         "daily_cap": vc.daily_cap(),
-        "state_numbers": vc.numbers_by_state(vc.senders()),
+        "state_numbers": vc.numbers_by_state(vc.senders(db, tenant_id)),
+        "texting_provider": sms_gateway.active(db, tenant_id),
         "retext_max": RETEXT_MAX,
         "simulating": telnyx.simulating(),
     }
@@ -1536,8 +1547,9 @@ def automation_status(db: Session, tenant_id, user: User) -> dict:
             reason = c.pause_reason or "Paused by a manager."
             issue("error" if c.pause_reason else "warn", "PAUSED", f"“{c.name}” is paused", reason,
                   campaign_id=str(c.id))
-    if any(c.status == "RUNNING" for c in camps) and not vc.senders():
-        issue("error", "NO_NUMBERS", "No sending numbers", "Telnyx has no numbers set up — nothing can be texted.")
+    if any(c.status == "RUNNING" for c in camps) and not vc.senders(db, tenant_id):
+        issue("error", "NO_NUMBERS", "No sending numbers",
+              sms_gateway.not_ready(db, tenant_id) or "No texting numbers are set up — nothing can be texted.")
     if today["texts_sent"] >= today["daily_cap"] > 0:
         issue("warn", "CAP", "Daily text cap reached",
               f"{today['texts_sent']} of {today['daily_cap']} texts sent today — campaign texts wait until tomorrow.")

@@ -516,6 +516,11 @@ class VoiceDialerSettings(Base):
     open_start_minute = Column(Integer, nullable=False, default=540)      # 9:00
     open_end_minute = Column(Integer, nullable=False, default=1080)       # 18:00
     hours_tz = Column(String(40), nullable=False, default="America/New_York")
+    # Which provider texts NEW conversations: "telnyx" | "engage" (Settings →
+    # Texting, migration 092). Ongoing ones keep the number the client knows.
+    texting_provider = Column(String(20), nullable=False, default="telnyx", server_default="telnyx")
+    texting_provider_set_by = Column(UUID(as_uuid=True), nullable=True)
+    texting_provider_set_at = Column(DateTime(timezone=True), nullable=True)
     created_at = Column(DateTime(timezone=True), nullable=False, default=_now)
     updated_at = Column(DateTime(timezone=True), nullable=False, default=_now, onupdate=_now)
 

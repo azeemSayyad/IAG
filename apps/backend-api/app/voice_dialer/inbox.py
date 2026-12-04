@@ -14,7 +14,7 @@ from sqlalchemy import func, literal, or_, union_all
 from sqlalchemy.orm import Session
 
 from app.models.sms import SmsLead, SmsMessage, TextCampaignRecipient, VoiceCallAttempt
-from app.voice_dialer import replies, telnyx
+from app.voice_dialer import replies, sms_gateway
 
 # What a lead's status means here, in plain words.
 STAGE = {
@@ -29,7 +29,8 @@ MAX_TEXT = 1000
 
 
 # "vonage" is the previous carrier: rows it wrote stay part of each client's history.
-DIALER_PROVIDERS = ("vonage", "telnyx")
+# "engage" = Engage Cloud texts (sms_gateway) — same conversation, other provider.
+DIALER_PROVIDERS = ("vonage", "telnyx", "engage")
 
 
 class InboxError(ValueError):
@@ -258,9 +259,7 @@ def sender_for(db: Session, tenant_id, phone: str) -> str | None:
     from app.voice_dialer import campaigns
     from app.voice_dialer.service import find_lead
 
-    numbers = campaigns.senders()
-    if not numbers:
-        return None
+    numbers = campaigns.senders(db, tenant_id)
     lead = find_lead(db, tenant_id, phone)
     last = (
         db.query(TextCampaignRecipient.from_number)
@@ -268,9 +267,13 @@ def sender_for(db: Session, tenant_id, phone: str) -> str | None:
                 TextCampaignRecipient.from_number.isnot(None))
         .order_by(TextCampaignRecipient.sent_at.desc()).limit(1).scalar()
     )
+    # The number they already know wins, whichever provider owns it (it may be
+    # a Telnyx number while new conversations now go out on Engage Cloud).
     for known in (lead.dial_from if lead else None, last):
-        if known in numbers:
+        if known and (known in numbers or sms_gateway.can_send_from(known)):
             return known
+    if not numbers:
+        return None
     return campaigns.sender_for(phone, numbers)
 
 
@@ -290,22 +293,22 @@ def send_text(db: Session, tenant_id, user, key: str, text: str) -> dict:
         raise InboxError(f"Keep it under {MAX_TEXT} characters")
     if qs.is_dnc(db, str(tenant_id), phone):
         raise InboxError("They opted out (Do-Not-Call) — texting them is not allowed", 409)
-    if not telnyx.simulating() and not telnyx.available():
-        raise InboxError("Texting is not set up (Telnyx is not configured)", 503)
     if campaigns.sent_today(db, tenant_id) >= campaigns.daily_cap():
         raise InboxError("Today's texting limit is reached (carrier daily cap) — try again tomorrow", 429)
     frm = sender_for(db, tenant_id, phone)
     if not frm:
-        raise InboxError("No sending number — set TELNYX_FROM_NUMBERS", 503)
+        raise InboxError(sms_gateway.not_ready(db, tenant_id) or "No sending number — Settings → Texting", 503)
     try:
-        mid = telnyx.send_sms(from_=frm, to=phone, text=body, webhook_url=_url("sms-status"))
-    except telnyx.SendError as exc:
+        res = sms_gateway.send(from_=frm, to=phone, text=body, webhook_url=_url("sms-status"))
+    except sms_gateway.SendError as exc:
+        if exc.retryable:
+            raise InboxError("Texting is busy right now — nothing was sent, try again in a few seconds", 429)
         raise InboxError(f"Not sent: {exc}", 502)
     lead = find_lead(db, tenant_id, phone)
     m = SmsMessage(
         tenant_id=tenant_id, sms_lead_id=lead.id if lead else None, phone_number=phone, direction="OUTBOUND",
         body=body, sender_type="AGENT", agent_id=getattr(user, "id", None),
-        status="DELIVERED" if telnyx.simulating() else "SENT", provider=telnyx.SLUG, provider_message_id=mid,
+        status="DELIVERED" if res.simulated else "SENT", provider=res.provider, provider_message_id=res.message_id,
     )
     db.add(m)
     if lead is not None and not lead.dial_from:

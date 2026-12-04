@@ -157,6 +157,13 @@ celery_app.conf.update(
             "schedule": 5.0,
             "options": {"expires": 5},
         },
+        # Engage Cloud texting: replies + delivery reports (no webhook — their
+        # LIST_SMS allows 1 call/minute). No-op until ENGAGE_SMS_* are set.
+        "engage-sms-poll": {
+            "task": "workers.tasks.sms.engage_sms_poll",
+            "schedule": 60.0,
+            "options": {"expires": 55},
+        },
         "auto-assign-sms-queue": {
             "task": "workers.tasks.sms.auto_assign_queue",
             "schedule": 10.0,

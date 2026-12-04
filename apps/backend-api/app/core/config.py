@@ -170,6 +170,18 @@ class Settings(BaseSettings):
     # T-Mobile users stop getting our texts. Raise only if the brand tier rises.
     TEXT_DAILY_CAP: int = 2000
 
+    # Engage Cloud (engagecloud.ai) — a SECOND texting provider next to Telnyx
+    # (app/voice_dialer/engage.py). Calls always stay on Telnyx. Which provider
+    # texts NEW conversations is the Settings → Texting switch (per tenant, DB);
+    # these only say whether Engage Cloud CAN be used. NOT the ENGAGECLOUD_* vars
+    # above — those belong to the old Sinch integration and are still read by it.
+    ENGAGE_SMS_API_TOKEN: str = ""      # Bearer token (Engage Cloud support issues it)
+    ENGAGE_SMS_AGENCY_ID: str = ""      # numeric = our Engage "Organization ID"
+    ENGAGE_SMS_CAMPAIGN_ID: str = ""    # the 10DLC SMS campaign our numbers are on
+    ENGAGE_SMS_FROM_NUMBERS: str = ""   # our Engage texting numbers, comma-separated
+    ENGAGE_SMS_API_URL: str = "https://proxy.engagecloud.ai/external/api"
+    ENGAGE_SMS_PER_TICK: int = 2        # texts per campaign tick (5 s) per sender — the API allows 1/s
+
     # AWS / storage  (call recordings are downloaded from Sinch and stored here
     # permanently — Sinch is NOT the permanent store).
     AWS_REGION: str = ""

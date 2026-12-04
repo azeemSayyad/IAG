@@ -472,6 +472,23 @@ def text_campaign_tick(self) -> Dict:
 
 
 @celery_app.task(
+    name="workers.tasks.sms.engage_sms_poll",
+    bind=True,
+)
+def engage_sms_poll(self) -> Dict:
+    """Engage Cloud replies + delivery reports (app/voice_dialer/engage_sync.py).
+    Engage Cloud has no webhook, so this poll IS how their replies arrive. A
+    no-op until ENGAGE_SMS_* are set; their API allows 1 list per minute."""
+    from app.voice_dialer import engage_sync
+
+    db = next(get_db())
+    try:
+        return engage_sync.poll(db)
+    finally:
+        db.close()
+
+
+@celery_app.task(
     name="workers.tasks.sms.hs_campaign_tick",
     bind=True,
 )

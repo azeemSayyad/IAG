@@ -368,7 +368,7 @@ def attempt_dict(a: VoiceCallAttempt) -> dict:
 
 def on_inbound_sms(
     db: Session, tenant_id, from_raw: str, to_raw: str | None, text: str | None,
-    message_id: str | None = None,
+    message_id: str | None = None, provider: str = telnyx.SLUG,
 ) -> tuple[dict, list[dict]]:
     """One inbound text (the owner's rule): every reply is called,
     reply_delay_seconds after it lands, EXCEPT a negative one — STOP, a plain
@@ -381,7 +381,7 @@ def on_inbound_sms(
         return {"ok": True, "result": "duplicate"}, []
     phone = replies.normalize_phone(from_raw)
     if not phone:
-        return _inbound_sms_international(db, tenant_id, from_raw, text, message_id)
+        return _inbound_sms_international(db, tenant_id, from_raw, text, message_id, provider)
 
     kind = replies.classify(text)
 
@@ -418,7 +418,7 @@ def on_inbound_sms(
         db.flush()
     msg = SmsMessage(
         tenant_id=tenant_id, sms_lead_id=lead.id, phone_number=phone, direction="INBOUND",
-        body=text or "", sender_type="CUSTOMER", status="RECEIVED", provider=telnyx.SLUG,
+        body=text or "", sender_type="CUSTOMER", status="RECEIVED", provider=provider,
         provider_message_id=message_id,
     )
     db.add(msg)
@@ -553,7 +553,7 @@ def _opt_back_in(db: Session, tenant_id, phone: str, msg: SmsMessage, text: str 
 
 
 def _inbound_sms_international(db: Session, tenant_id, from_raw: str, text: str | None,
-                               message_id: str | None) -> tuple[dict, list[dict]]:
+                               message_id: str | None, provider: str = telnyx.SLUG) -> tuple[dict, list[dict]]:
     """A text from a NON-US number: saved and shown in the Auto Dialer Inbox,
     never dialed (the dialer, its calling hours and Do-Not-Call are US-only).
     Matched by the EXACT number — last-10-digit matching could collide with a
@@ -579,7 +579,7 @@ def _inbound_sms_international(db: Session, tenant_id, from_raw: str, text: str 
         db.flush()
     db.add(SmsMessage(
         tenant_id=tenant_id, sms_lead_id=lead.id, phone_number=phone, direction="INBOUND",
-        body=text or "", sender_type="CUSTOMER", status="RECEIVED", provider=telnyx.SLUG,
+        body=text or "", sender_type="CUSTOMER", status="RECEIVED", provider=provider,
         provider_message_id=message_id,
     ))
     lead.last_message = text
@@ -795,10 +795,12 @@ def fleet_numbers() -> list[str]:
 
 def _caller_id(db: Session, tenant_id, lead: SmsLead) -> str | None:
     """The number the client texted (they recognise it); else the least-used
-    fleet number today, so the pool rotates and no number gets flagged."""
-    if lead.dial_from:
-        return lead.dial_from
+    fleet number today, so the pool rotates and no number gets flagged.
+    Calls are Telnyx only: a number the client knows from Engage Cloud texting
+    (sms_gateway) can't be our caller ID, so they get a Telnyx number instead."""
     fleet = fleet_numbers()
+    if lead.dial_from and (lead.dial_from in fleet or (not fleet and telnyx.simulating())):
+        return lead.dial_from
     if not fleet:
         return "+15550000000" if telnyx.simulating() else None
     used = dict(

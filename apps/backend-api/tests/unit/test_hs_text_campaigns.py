@@ -101,7 +101,7 @@ def env(monkeypatch):
 
     monkeypatch.setattr(hc.telnyx, "send_sms", fake_send)
     monkeypatch.setattr(hc.telnyx, "simulating", lambda: True)
-    monkeypatch.setattr(vc, "senders", lambda: ["+15550001111", "+15550002222"])
+    monkeypatch.setattr(vc, "senders", lambda *a, **k: ["+15550001111", "+15550002222"])
     monkeypatch.setattr(vc, "_redis", lambda: None)
     monkeypatch.setattr(vc, "hours_settings", lambda db, tid: None)  # hours tested in the dialer's own tests
     monkeypatch.setattr(vc, "daily_cap", lambda: 2000)
@@ -651,7 +651,7 @@ def test_area_code_states():
 
 
 def test_blast_texts_from_a_same_state_number(env, monkeypatch):
-    monkeypatch.setattr(vc, "senders", lambda: ["+12145550001", "+13055550002", "+14045550003"])
+    monkeypatch.setattr(vc, "senders", lambda *a, **k: ["+12145550001", "+13055550002", "+14045550003"])
     _campaign(env)
     _blast_all(env)
     by_to = {s["to"]: s["from"] for s in env.sent}
@@ -1017,3 +1017,101 @@ def test_wrong_phone_and_no_email_is_skipped(env):
     hc.tick(env.db, env.tenant)
     ana = _row(env, "Ana")
     assert ana.status == "NEEDS_REVIEW" and "no email" in ana.status_detail
+
+
+# ---------------------------------------------------------------- Engage Cloud switch
+
+def test_switch_to_engage_mid_conversation(env, monkeypatch):
+    """Stan, 2026-12-01: texting moves to Engage Cloud, Telnyx keeps calls. A client
+    already talking on a Telnyx number keeps that number after the switch; new
+    clients get an Engage number; Engage replies arrive by the poll and go through
+    the very same HealthSherpa flow; a rate-limited send waits for the next tick."""
+    import httpx
+
+    from app.core.config import settings
+    from app.models.hs_auth import HsCampaignText
+    from app.voice_dialer import engage, engage_sync, sms_gateway
+    from app.voice_dialer import service as vs
+
+    monkeypatch.setattr(vc, "senders", lambda db, tid: sms_gateway.senders(db, tid))   # the real switch
+    monkeypatch.setattr(vs, "fleet_numbers", lambda: ["+15550001111"])                # Telnyx
+    for k, v in {"ENGAGE_SMS_API_TOKEN": "tok", "ENGAGE_SMS_AGENCY_ID": "87572",
+                 "ENGAGE_SMS_CAMPAIGN_ID": "camp-1", "ENGAGE_SMS_FROM_NUMBERS": "+19125550001"}.items():
+        monkeypatch.setattr(settings, k, v)
+    monkeypatch.setattr(engage, "_redis", lambda: None)
+    monkeypatch.setattr(engage, "_wait_for_send_slot", lambda: True)
+    posted, answers = [], []
+
+    def post(api, body):
+        posted.append(body)
+        status = answers.pop(0) if answers else 200
+        return httpx.Response(status, json={"messageId": len(posted)}, request=httpx.Request("POST", "https://e"))
+
+    monkeypatch.setattr(engage, "_post", post)
+
+    _campaign(env)                      # Telnyx is the default: the blast goes out on Telnyx
+    _blast_all(env)
+    assert {s["from"] for s in env.sent} == {"+15550001111"} and not posted
+
+    sms_gateway.set_active(env.db, env.tenant, "engage", env.stan.id)
+    assert sms_gateway.active(env.db, env.tenant) == "engage"
+
+    # Ana texted us on Telnyx before the switch: her follow-up stays on her Telnyx number.
+    n = len(env.sent)
+    _reply(env, "+13055550101", "yes")
+    assert env.sent[n]["from"] == "+15550001111" and not posted
+
+    # A NEW client after the switch is texted from the Engage number.
+    c2 = hc.create(env.db, env.tenant, env.stan, name="After switch", template="Hi {name}, reply YES",
+                   file_name="d.csv", raw=b"First Name,Last Name,DOB,State,Phone\nJo,Ray,01/01/1980,GA,4045550199\n",
+                   hs_agent_id=None)
+    answers.append(429)                 # Engage's 1-per-second limit: refused, nothing sent
+    hc.start(env.db, c2)
+    hc.tick(env.db, env.tenant)
+    jo = _row(env, "Jo")
+    assert jo.convo == "QUEUED"         # back in line, not failed
+    assert env.db.query(HsCampaignText).filter(HsCampaignText.request_id == jo.id,
+                                               HsCampaignText.status == "QUEUED").count() == 1
+    _blast_all(env)
+    blast = env.db.query(HsCampaignText).filter(HsCampaignText.request_id == jo.id, HsCampaignText.kind == "BLAST").one()
+    assert (blast.status, blast.from_number) == ("SENT", "+19125550001")
+    assert blast.provider_message_id.startswith("ec-") and _row(env, "Jo").convo == "BLAST_SENT"
+    assert posted[-1]["toNumber"] == "+14045550199" and posted[-1]["fromNumber"] == "+19125550001"
+
+    # Her reply arrives through the Engage poll and runs the same flow: follow-up
+    # from the Engage number she knows; the delivery report marks the blast.
+    monkeypatch.setattr(vs, "owner_tenant_id", lambda db: env.tenant)
+    monkeypatch.setattr(vs, "flush_events", lambda ev: None)
+    monkeypatch.setattr(engage_sync, "_set_cursor", lambda at: None)
+    rows = [
+        {"id": blast.provider_message_id, "direction": "OUT", "from": "+19125550001", "to": "+14045550199",
+         "text": blast.body, "status": "delivered", "raw_status": "SENT_DELIVERED", "at": None},
+        {"id": "ec-900", "direction": "IN", "from": "+14045550199", "to": "+19125550001", "text": "Yes",
+         "status": None, "raw_status": "RECEIVED_UNREAD", "at": None},
+    ]
+    monkeypatch.setattr(engage, "list_sms", lambda a, b: rows)
+    before = len(posted)
+    out = engage_sync.poll(env.db)
+    assert out["replies"] == 1 and out["statuses"] == 1 and out["errors"] == 0
+    env.db.expire_all()
+    assert env.db.query(HsCampaignText).filter(HsCampaignText.id == blast.id).one().status == "DELIVERED"
+    assert _row(env, "Jo").convo == "FOLLOWUP_SENT"
+    assert posted[before]["messageText"] == hc.FOLLOWUP_TEXT and posted[before]["fromNumber"] == "+19125550001"
+
+    # The same rows again (the windows overlap): nothing happens twice.
+    n_posted = len(posted)
+    engage_sync.poll(env.db)
+    assert len(posted) == n_posted
+    assert env.db.query(HsCampaignText).filter(HsCampaignText.request_id == jo.id,
+                                               HsCampaignText.direction == "IN").count() == 1
+
+
+def test_switch_refuses_a_provider_that_is_not_set_up(env, monkeypatch):
+    from app.core.config import settings
+    from app.voice_dialer import sms_gateway
+
+    monkeypatch.setattr(settings, "ENGAGE_SMS_API_TOKEN", "tok")
+    monkeypatch.setattr(settings, "ENGAGE_SMS_CAMPAIGN_ID", "")
+    with pytest.raises(ValueError, match="ENGAGE_SMS_CAMPAIGN_ID"):
+        sms_gateway.set_active(env.db, env.tenant, "engage", env.stan.id)
+    assert sms_gateway.active(env.db, env.tenant) == "telnyx"

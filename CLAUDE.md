@@ -149,6 +149,32 @@ whole pay (e.g. ancillary $70 instead of $20) with a reason; the deal still coun
 agent sees what the deal is worth in My Deals; WHEN it's paid (e.g. once the customer pays) is the manager's
 business, never shown to agents. Tests: `tests/unit/test_pay_rules.py`.
 
+## Texting providers — Telnyx / Engage Cloud (Stan, 2026-12-01; migration 092)
+
+Texts can go out on **Telnyx** or **Engage Cloud** (engagecloud.ai); **calls are always Telnyx**.
+`voice_dialer/sms_gateway.py` is the ONLY place that picks a provider — every texting path
+(Auto Dialer campaigns, HealthSherpa campaigns, inbox) sends through `sms_gateway.send()`; never
+call `telnyx.send_sms` / `engage.send_sms` directly.
+- **Switch** = `voice_dialer_settings.texting_provider` (default `telnyx`), Settings → **Texting**
+  (super_admin + dev; `GET/POST /voice/texting/provider`, audited). It only picks numbers for NEW
+  conversations (`vc.senders(db, tenant)`); a number belongs to one provider and a text goes out
+  through the owner of its from-number, so a client keeps the number they know across a switch
+  (`sms_gateway.can_send_from`). No silent fallback: provider not set up = nothing new is sent.
+- `service._caller_id` uses a client's `dial_from` only if it's a Telnyx number (Engage numbers
+  can't be caller IDs).
+- **Engage API** (`engage.py`): `SEND_SMS` / `LIST_SMS` at `proxy.engagecloud.ai/external/api`, Bearer
+  token; config `ENGAGE_SMS_API_TOKEN / _AGENCY_ID (Org ID 87572) / _CAMPAIGN_ID / _FROM_NUMBERS` —
+  NOT the old `ENGAGECLOUD_*` (Sinch) vars. 1 send/s for the account (Redis slot; `ENGAGE_SMS_PER_TICK`
+  per campaign tick); a send refused before leaving us is re-queued, one that may have been sent
+  (timeout/5xx) is never retried. Our ids are `ec-<messageId>`. No error codes from them →
+  only 401/403/setup failures pause a campaign.
+- **No webhook**: replies + delivery reports come from `engage_sync.poll` (Celery beat
+  `engage-sms-poll`, 60 s — LIST_SMS allows 1/min) into the same `service.on_inbound_sms` /
+  `campaigns.apply_status` the Telnyx webhooks use; overlapping windows, de-duplicated by id.
+  LIST_SMS takes a time of day only (same Eastern day) and ≤ 500 rows.
+- Without a token, outside production: simulator (`+15550000001`). Tests: `tests/unit/test_engage_sms.py`,
+  `test_hs_text_campaigns.py::test_switch_to_engage_mid_conversation`.
+
 ## Call recordings on sales — `app/compliance/call_recordings.py` (Stan, 2026-12-02)
 
 No recording upload on Log Sale (`add-deal.html`; the consent form is still required). Every call is

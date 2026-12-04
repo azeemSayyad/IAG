@@ -46,7 +46,7 @@ from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.models.sms import SmsDoNotCall, SmsLead, SmsMessage, TextCampaign, TextCampaignRecipient
-from app.voice_dialer import replies, rules, telnyx
+from app.voice_dialer import replies, rules, sms_gateway, telnyx
 
 logger = logging.getLogger(__name__)
 
@@ -59,6 +59,7 @@ REPLY_WINDOW = timedelta(days=30)  # a reply this soon after our text counts for
 FAIL_STREAK = 10
 STOP_LINE = "Reply STOP to opt out."
 SPAM_CODES = {"40002", "40003"}    # carrier flagged us as spam
+SETUP_CODES = {"EC401", "EC403", "ECCONFIG", "ECFROM"}  # Engage Cloud refused our account / setup
 UNREGISTERED_CODES = {"40010"}     # number not on an approved 10DLC campaign
 OPTED_OUT_CODES = {"40300"}        # they texted STOP to us earlier
 EDITABLE = ("DRAFT", "PAUSED")
@@ -243,11 +244,9 @@ def update(db: Session, c: TextCampaign, name: str | None, template: str | None)
 def start(db: Session, c: TextCampaign) -> None:
     if c.status not in EDITABLE:
         raise CampaignError("This campaign can't be started", 409)
-    if not telnyx.simulating():
-        if not telnyx.available():
-            raise CampaignError("Texting is not set up (Telnyx is not configured)", 503)
-        if not senders():
-            raise CampaignError("No sending numbers — set TELNYX_FROM_NUMBERS", 503)
+    why = sms_gateway.not_ready(db, c.tenant_id)
+    if why:
+        raise CampaignError(why, 503)
     c.status = "RUNNING"
     c.pause_reason = None
     c.started_at = c.started_at or _now()
@@ -289,13 +288,11 @@ def delete(db: Session, c: TextCampaign) -> None:
 
 # ---- Sending ------------------------------------------------------------------------
 
-def senders() -> list[str]:
-    from app.voice_dialer.service import fleet_numbers
-
-    nums = fleet_numbers()
-    if not nums and telnyx.simulating():
-        return ["+15550000000"]
-    return nums
+def senders(db: Session, tenant_id) -> list[str]:
+    """Our numbers for NEW conversations — the provider switched on in
+    Settings → Texting (sms_gateway). A client already texting keeps the number
+    they know (sender_for), whichever provider owns it."""
+    return sms_gateway.senders(db, tenant_id)
 
 
 def sender_for(phone: str, numbers: list[str], known: str | None = None, state: str | None = None) -> str:
@@ -303,7 +300,7 @@ def sender_for(phone: str, numbers: list[str], known: str | None = None, state: 
     know (their lead's dial_from), else a stable pick by their phone. With
     `state` (the client's state): only our numbers from that state's area codes
     when we have any (a Texas client texted from a Texas number), else any."""
-    if known and known in numbers:
+    if known and (known in numbers or sms_gateway.can_send_from(known)):
         return known
     pool = numbers
     if state:
@@ -342,7 +339,7 @@ def sent_today(db: Session, tenant_id) -> int:
         TextCampaignRecipient.tenant_id == tenant_id, TextCampaignRecipient.sent_at >= start,
     ).scalar() or 0
     single = db.query(func.count(SmsMessage.id)).filter(
-        SmsMessage.tenant_id == tenant_id, SmsMessage.provider == telnyx.SLUG,
+        SmsMessage.tenant_id == tenant_id, SmsMessage.provider.in_(sms_gateway.PROVIDERS),
         SmsMessage.direction == "OUTBOUND", SmsMessage.created_at >= start,
     ).scalar() or 0
     hs = db.query(func.count(HsCampaignText.id)).filter(
@@ -432,7 +429,7 @@ def _tick(db: Session, tenant_id) -> int:
     )
     if not running:
         return 0
-    numbers = senders()
+    numbers = senders(db, tenant_id)
     if not numbers:
         return 0
     budget = min(len(numbers), daily_cap() - sent_today(db, tenant_id))
@@ -469,6 +466,7 @@ def _tick(db: Session, tenant_id) -> int:
 
     picks: list[tuple[TextCampaignRecipient, str]] = []
     used: set[str] = set()
+    batch = sms_gateway.Batch()
     for r in candidates:
         if len(picks) >= budget or len(used) == len(numbers):
             break
@@ -483,10 +481,13 @@ def _tick(db: Session, tenant_id) -> int:
         if not (replies.is_test_number(r.phone_number) or _in_hours(s, now, r.state)):
             continue  # outside their texting hours — they stay queued
         num = sender_for(r.phone_number, numbers, known.get(r.phone_number))
+        if not batch.room(num):
+            continue  # this provider's per-tick share is used (Engage Cloud: 1 send/s)
         if num in used or not _claim_number(num):
             used.add(num)
             continue
         used.add(num)
+        batch.add(num)
         r.status = "SENDING"
         r.from_number = num
         r.body = render(campaigns[r.campaign_id].template, r.first_name)
@@ -500,13 +501,18 @@ def _tick(db: Session, tenant_id) -> int:
     sent = 0
     for r, num in picks:
         try:
-            r.provider_message_id = telnyx.send_sms(from_=num, to=r.phone_number, text=r.body, webhook_url=hook)
-            r.status = "DELIVERED" if telnyx.simulating() else "SENT"
+            res = sms_gateway.send(from_=num, to=r.phone_number, text=r.body, webhook_url=hook)
+            r.provider_message_id = res.message_id
+            r.status = "DELIVERED" if res.simulated else "SENT"
             if r.status == "DELIVERED":
                 r.delivered_at = _now()
             sent += 1
-        except telnyx.SendError as exc:
-            _failed(db, r, exc.code, str(exc))
+        except sms_gateway.SendError as exc:
+            if exc.retryable:
+                # Certainly never left us (provider rate limit / unreachable): back in line.
+                r.status, r.sent_at = "QUEUED", None
+            else:
+                _failed(db, r, exc.code, str(exc))
         db.commit()
     _finish_done(db, running)
     return sent
@@ -547,6 +553,8 @@ def failure_action(code: str | None, from_number: str | None) -> tuple[str | Non
         return "pause", "Carriers flagged texts as spam — paused to protect our numbers. Check the message before resuming."
     if code in UNREGISTERED_CODES:
         return "pause", f"{from_number} is not approved for texting (10DLC) — paused."
+    if code in SETUP_CODES:
+        return "pause", "Engage Cloud refused the text (account / API setup) — paused. Check Settings → Texting."
     return None, None
 
 
@@ -595,6 +603,13 @@ def on_status(db: Session, data: dict) -> dict:
     st = telnyx.message_status(data)
     if not st:
         return {"ok": True, "ignored": True}
+    return apply_status(db, st)
+
+
+def apply_status(db: Session, st: dict) -> dict:
+    """A delivery report from ANY provider, already normalized:
+    {id, status: sent|delivered|failed, error_code, error} (Telnyx webhook,
+    Engage Cloud list poll)."""
     r = db.query(TextCampaignRecipient).filter(TextCampaignRecipient.provider_message_id == st["id"]).first()
     if r is None:
         # A one-to-one text from the inbox?
@@ -616,7 +631,8 @@ def on_status(db: Session, data: dict) -> dict:
     if st["status"] == "delivered":
         r.status = "DELIVERED"
         r.delivered_at = r.delivered_at or _now()
-    elif st["status"] == "failed" and r.status != "DELIVERED":
+    elif st["status"] == "failed" and r.status not in ("DELIVERED", "FAILED", "SKIPPED"):
+        # (A repeated report — the Engage Cloud poll re-reads an overlap — counts once.)
         _failed(db, r, st.get("error_code"), st.get("error") or "Not delivered")
     db.commit()
     return {"ok": True}
@@ -716,7 +732,8 @@ def overview(db: Session, tenant_id) -> dict:
         "campaigns": [campaign_dict(c, counts[c.id]) for c in rows],
         "limits": {
             "daily_cap": daily_cap(), "sent_today": sent_today(db, tenant_id),
-            "numbers": senders(), "gap_seconds": SEND_GAP_SECONDS,
+            "numbers": senders(db, tenant_id), "gap_seconds": SEND_GAP_SECONDS,
+            "texting_provider": sms_gateway.active(db, tenant_id),
             # Eastern window right now — clients with no state in the file wait for it.
             "unknown_state_open": _in_hours(s, now, None),
             "window": [int(s.window_start_hour or 8), int(s.window_end_hour or 20)],
