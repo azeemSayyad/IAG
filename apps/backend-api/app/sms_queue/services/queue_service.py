@@ -229,12 +229,37 @@ def pool_order(db: Session, tenant_id: str, rows: list) -> list:
     ))
 
 
+def _drop_sold(db: Session, tenant_id: str, rows: list[SmsLead]) -> list[SmsLead]:
+    """Pool leads whose number already bought (compliance/sold.py) are closed,
+    never offered: an agent would call a client."""
+    from app.compliance.sold import sold_numbers
+    from app.voice_dialer.replies import last10
+
+    sold = sold_numbers(db, tenant_id, [l.phone_number for l in rows])
+    if not sold:
+        return rows
+    now = _now()
+    keep = []
+    for l in rows:
+        if last10(l.phone_number) in sold:
+            l.status = "DISPOSITIONED"
+            l.disposition = "ALREADY_SOLD"
+            l.dispositioned_at = now
+        else:
+            keep.append(l)
+    db.flush()
+    return keep
+
+
 def _next_queued_lead(
     db: Session, tenant_id: str, exclude_lead_ids: set[str] | None = None
 ) -> SmsLead | None:
     rows = pool_query(db, tenant_id).all()
     if exclude_lead_ids:
         rows = [l for l in rows if str(l.id) not in exclude_lead_ids]
+    if not rows:
+        return None
+    rows = _drop_sold(db, tenant_id, rows)
     if not rows:
         return None
     return pool_order(db, tenant_id, rows)[0]

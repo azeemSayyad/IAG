@@ -365,3 +365,36 @@ def test_admin_logout_without_a_message_and_refused_mid_call(env):
     assert a.status != "OFFLINE"                                          # nobody cut off by surprise
     with pytest.raises(ValueError, match="not_found"):
         service.admin_logout(env.db, env.tenant, boss, "not-a-uuid", None)
+
+
+# ---- Stan, 2026-12-05: live people cut off as voicemail / sold clients called -------------------
+
+def test_auto_dialer_never_cuts_a_call_the_agent_is_on(env, monkeypatch):
+    from datetime import timedelta
+
+    from app.models.sms import VoiceCallAttempt
+
+    monkeypatch.setattr(service.settings, "VOICE_MACHINE_DETECTION", True)
+    amy, _ = env.agent("Amy", status="ON_CALL")
+    now = datetime.now(timezone.utc)
+    att = VoiceCallAttempt(tenant_id=env.tenant, phone_number="+13055550902", direction="outbound",
+                           status="CONNECTED", call_uuid="leg-cust-1", agent_user_id=amy.id,
+                           answered_at=now - timedelta(seconds=6), connected_at=now - timedelta(seconds=5))
+    env.db.add(att)
+    env.db.flush()
+    service.on_call_event(env.db, att, {"status": "machine", "uuid": "leg-cust-1"})
+    assert att.status == "CONNECTED" and "leg-cust-1" not in env.hangups
+    assert service.early_voicemail(att, now - timedelta(seconds=3))        # first 3 s: still dropped
+
+
+def test_pool_never_offers_a_sold_number(env):
+    from app.models.sms import SmsLead, VoiceCallAttempt
+    from app.sms_queue.services import queue_service as qs
+
+    sold = SmsLead(tenant_id=env.tenant, phone_number="+13055550903", status="QUEUED", priority="HOT")
+    env.db.add(sold)
+    env.db.add(VoiceCallAttempt(tenant_id=env.tenant, phone_number="+13055550903", direction="outbound",
+                                status="COMPLETED", disposition="SALE"))
+    env.db.flush()
+    assert qs._next_queued_lead(env.db, env.tenant) is None
+    assert sold.status == "DISPOSITIONED" and sold.disposition == "ALREADY_SOLD"

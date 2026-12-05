@@ -117,6 +117,14 @@ pages, `prefs-extras.js` / `services/error-boundary.js` (injected links), and
 - Also on this page: live calls + **Listen / whisper**, Called list with
   recordings, Opted-out list, Inbox (all texts + calls per phone), Client owners
   and inbound-call rules (owner first, hold queue, callback), dialing rules.
+- **Voicemail verdict never cuts a live talk** (Stan, 2026-12-05: people were cut off as voicemail):
+  a "machine" verdict hangs up a call already put through only while its card is hidden (first 3 s,
+  `service.early_voicemail`); after that the agent decides (marks Voicemail). Power Dialer: a person
+  on hold is kept; if it hangs up by itself it counts as voicemail (`calls.AMD_ON_HOLD`), not abandoned.
+- **Already sold = never called / texted** (`app/compliance/sold.py`, migration 086, Stan 2026-12-05):
+  a logged sale (any person on the application, not in Trash) or a call/lead marked Sale. Checked on
+  Power Dialer upload (`skipped.sold`), before every Auto / Power dial (lead -> `ALREADY_SOLD` /
+  cold `SOLD`), before a pool offer, before an Auto Dialer campaign text. Not HealthSherpa campaigns.
 - **Live calls** come from overview `live` (`service.live_attempts`: every call still live, any age),
   NOT `recent` (30 newest attempts) — with the Power Dialer's 3 dials per person a long call fell
   out of `recent` within minutes and vanished with its Listen button (Stan, 2026-12-04).

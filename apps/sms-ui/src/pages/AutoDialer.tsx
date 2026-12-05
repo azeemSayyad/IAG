@@ -183,6 +183,7 @@ const DISPOSITION: Record<string, { label: string; tone: string }> = {
   VOICEMAIL: { label: "Voicemail (agent)", tone: "bg-black/5 text-ink-soft" },
   WRONG_NUMBER: { label: "Wrong number", tone: "bg-danger/10 text-danger" },
   UNQUALIFIED: { label: "Unqualified", tone: "bg-danger/10 text-danger" },
+  ALREADY_SOLD: { label: "Already sold (not dialed)", tone: "bg-black/5 text-ink-soft" },
 };
 
 /** One call's outcome: the agent's result if set, else what the call did. */

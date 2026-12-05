@@ -31,6 +31,7 @@ from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.cold_dialer import schedule
+from app.compliance.sold import is_sold
 from app.models.cold_dialer import ColdDialerSettings, ColdLead, ColdList
 from app.models.sms import SmsLead, SmsQueueAgent, VoiceCallAttempt
 from app.sms_queue.services import queue_service as qs
@@ -622,6 +623,10 @@ def _dial_some(db: Session, tenant_id: str, s: ColdDialerSettings, room: int, bu
             continue
         if qs.is_dnc(db, tenant_id, phone):
             lead.status = "DNC"
+            lead.next_dial_at = None
+            continue
+        if is_sold(db, tenant_id, phone):
+            lead.status = "SOLD"            # already a client: never dialed again
             lead.next_dial_at = None
             continue
         if _busy_elsewhere(db, tenant_id, phone):

@@ -62,6 +62,8 @@ AUTOMATION_MESSAGE = (
     "By pressing a number, you authorize Insurance Alliance Group to call you back at this number."
 )
 AUTOMATION_OPTOUT = " To opt out of future calls, press 9."
+# att.error on a held answer that detection called voicemail (kept on hold anyway).
+AMD_ON_HOLD = "voicemail detector said machine while on hold"
 CHOICE_DONE = "Thank you. A licensed agent from Insurance Alliance Group will call you back {label}. Goodbye."
 FULL_MESSAGE = (
     "Thank you for answering, this is Insurance Alliance Group. All of our agents are currently busy "
@@ -264,6 +266,8 @@ def on_connected(db: Session, att: VoiceCallAttempt) -> None:
     cold = _cold(db, att)
     if cold is None:
         return
+    if att.error == AMD_ON_HOLD:
+        att.error = None            # an agent took it: detection was wrong
     cold.status = "REACHED"
     cold.reached_at = cold.reached_at or _now()
     cold.next_dial_at = None
@@ -343,6 +347,15 @@ def on_event(db: Session, att: VoiceCallAttempt, payload: dict) -> list[dict]:
     except (TypeError, ValueError):
         pass
     att.ended_at = att.ended_at or now
+    if att.status in ("HOLDING", "BRIDGING") and att.error == AMD_ON_HOLD and att.direction == "outbound":
+        # Detection said voicemail while it waited, and it hung up on its own:
+        # a machine after all — the normal plan, not an abandoned person.
+        att.status = "MACHINE"
+        att.human_at = None
+        att.cold_waited = None
+        events = after_miss(db, att, "MACHINE")
+        db.commit()
+        return events + [_changed(tenant_id, "voicemail")]
     if att.status in ("HOLDING", "BRIDGING"):
         # Hung up while waiting for an agent (an answer of ours: abandoned; a
         # caller: missed). Either way they wanted us — call back first.
@@ -379,10 +392,22 @@ def _voicemail(db: Session, att: VoiceCallAttempt) -> list[dict]:
     tenant_id = str(att.tenant_id)
     events: list[dict] = []
     freed = False
-    if att.status == "CONNECTED" and att.connected_at and (now - att.connected_at).total_seconds() < 20:
-        events += _free_agent(db, att)         # put through on pickup, then detection said voicemail
+    if att.status == "CONNECTED":
+        if not service.early_voicemail(att, now):
+            # The agent is already talking to them (card showing). Detection often
+            # calls a person a machine — never cut it; the agent marks Voicemail.
+            db.commit()
+            return []
+        events += _free_agent(db, att)         # put through on pickup, card still hidden
         freed = True
-    elif att.status not in engine.IN_FLIGHT + ("HOLDING", "BRIDGING"):
+    elif att.status in ("HOLDING", "BRIDGING"):
+        # Maybe a person on hold, maybe a machine: keep them waiting for an agent.
+        # Noted, so if it hangs up while waiting it counts as voicemail, not as an
+        # abandoned person to call back first.
+        att.error = AMD_ON_HOLD
+        db.commit()
+        return []
+    elif att.status not in engine.IN_FLIGHT:
         db.commit()
         return []  # a long call: the agent decides (they can mark Voicemail)
     att.status = "MACHINE"

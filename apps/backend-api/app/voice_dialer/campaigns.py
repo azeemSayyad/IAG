@@ -461,6 +461,10 @@ def _tick(db: Session, tenant_id) -> int:
         .all()
     )
     dnc = _dnc_digits(db, tenant_id, [r.phone_number for r in candidates])
+    from app.compliance.sold import sold_numbers
+    from app.voice_dialer.replies import last10
+
+    sold = sold_numbers(db, tenant_id, [r.phone_number for r in candidates])
     campaigns = {c.id: c for c in running}
 
     picks: list[tuple[TextCampaignRecipient, str]] = []
@@ -471,6 +475,10 @@ def _tick(db: Session, tenant_id) -> int:
         if _digits(r.phone_number) in dnc:
             r.status = "SKIPPED"
             r.error = "On Do-Not-Call by send time"
+            continue
+        if last10(r.phone_number) in sold:
+            r.status = "SKIPPED"
+            r.error = "Already a client (sale logged)"
             continue
         if not (replies.is_test_number(r.phone_number) or _in_hours(s, now, r.state)):
             continue  # outside their texting hours — they stay queued

@@ -18,6 +18,7 @@ from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.cold_dialer import engine, schedule
+from app.compliance.sold import sold_numbers
 from app.models.cold_dialer import ColdLead, ColdList
 from app.models.sms import SmsDoNotCall, VoiceCallAttempt
 from app.sms_queue.services import pool_ingest
@@ -144,8 +145,9 @@ def upload(db: Session, tenant_id: str, content: str, name: str, user_id: str | 
         h = core.get(field)
         return pool_ingest._clean_value(row.get(h)) if h else ""
 
+    sold = sold_numbers(db, tenant_id, [val(r, "phone") for r in rows])
     seen: set[str] = set()
-    imported = dup = dnc_n = bad = medicare = 0
+    imported = dup = dnc_n = bad = medicare = sold_n = 0
     for i, row in enumerate(rows, start=1):
         phone = replies.normalize_phone(val(row, "phone"))
         if not phone:
@@ -156,6 +158,9 @@ def upload(db: Session, tenant_id: str, content: str, name: str, user_id: str | 
             continue
         if replies.last10(phone) in dnc_last10:
             dnc_n += 1
+            continue
+        if replies.last10(phone) in sold:           # already a client: never cold called
+            sold_n += 1
             continue
         if is_medicare(row) and not medicare_ok:   # CMS: only with permission to contact
             medicare += 1
@@ -178,10 +183,11 @@ def upload(db: Session, tenant_id: str, content: str, name: str, user_id: str | 
             db.flush()
     lst.imported, lst.skipped_duplicates, lst.skipped_dnc, lst.skipped_invalid = imported, dup, dnc_n, bad
     lst.skipped_medicare = medicare
+    lst.skipped_sold = sold_n
     if not imported:
         db.rollback()
         raise ValueError(f"No leads were added from {len(rows)} rows ({dup} duplicates, {dnc_n} on Do-Not-Call, "
-                         f"{medicare} Medicare, {bad} without a usable phone).")
+                         f"{sold_n} already sold, {medicare} Medicare, {bad} without a usable phone).")
     db.commit()
     return list_dict(db, lst)
 
@@ -199,6 +205,16 @@ def _counts(db: Session, list_ids: list) -> dict:
         .all()
     ):
         out.setdefault(str(lid), {})[status] = n
+    # Still to dial but not yet due (today's try done, or a later hour of their day):
+    # how many and when the first one is due. The page must not say "Dialing" then.
+    for lid, n, first in (
+        db.query(ColdLead.list_id, func.count(ColdLead.id), func.min(ColdLead.next_dial_at))
+        .filter(ColdLead.list_id.in_(list_ids), ColdLead.status.in_(("READY", "CALLBACK")),
+                ColdLead.next_dial_at > engine._now())
+        .group_by(ColdLead.list_id)
+        .all()
+    ):
+        out.setdefault(str(lid), {}).update({"_later": n, "_next": first})
     return out
 
 
@@ -220,12 +236,17 @@ def list_dict(db: Session, lst: ColdList, counts: dict | None = None, abandon: d
         "total_rows": lst.total_rows,
         "imported": lst.imported,
         "skipped": {"duplicates": lst.skipped_duplicates, "dnc": lst.skipped_dnc, "invalid": lst.skipped_invalid,
-                    "medicare": lst.skipped_medicare or 0},
+                    "medicare": lst.skipped_medicare or 0,
+                    "sold": lst.skipped_sold or 0},
         "dnc_checked_on": _iso(lst.dnc_checked_on),
         "dnc_ok": schedule.dnc_fresh(lst.dnc_checked_on, engine.today_et()),
         "dnc_expires_on": _iso(lst.dnc_checked_on + timedelta(days=schedule.DNC_SCRUB_DAYS))
                           if lst.dnc_checked_on else None,
-        "leads": {k: c.get(k, 0) for k in ("READY", "DIALING", "CALLBACK", "REACHED", "RECYCLED", "DNC", "REMOVED")},
+        "leads": {k: c.get(k, 0) for k in ("READY", "DIALING", "CALLBACK", "REACHED", "RECYCLED", "DNC", "REMOVED", "SOLD")},
+        # READY + CALLBACK split: due now vs waiting for a later time (next_due_at = the first of those).
+        "due_now": c.get("READY", 0) + c.get("CALLBACK", 0) - c.get("_later", 0),
+        "later": c.get("_later", 0),
+        "next_due_at": _iso(c.get("_next")),
         "answered_30d": answered,
         "abandoned_30d": abandoned,
         "abandon_pct_30d": schedule.abandon_pct(answered, abandoned),

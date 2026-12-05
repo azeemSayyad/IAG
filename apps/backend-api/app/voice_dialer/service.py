@@ -38,6 +38,7 @@ from urllib.parse import urlencode
 from sqlalchemy import case, func
 from sqlalchemy.orm import Session
 
+from app.compliance.sold import is_sold
 from app.core.config import settings
 from app.models.sms import (
     SmsAgentAction,
@@ -319,6 +320,16 @@ def card_wait(att: VoiceCallAttempt | None, now: datetime | None = None) -> floa
         return 0.0
     left = CARD_DELAY_SECONDS - ((now or _now()) - att.connected_at).total_seconds()
     return round(max(0.0, left), 2)
+
+
+def early_voicemail(att: VoiceCallAttempt, now: datetime | None = None) -> bool:
+    """A "machine" verdict may hang up a call put through on pickup only while
+    its card is still hidden (the first CARD_DELAY_SECONDS): the agent hasn't
+    seen it. Later the agent is talking to them and decides (Stan, 2026-12-05:
+    live people were cut off as voicemail)."""
+    if att.connected_at is None:
+        return True
+    return ((now or _now()) - att.connected_at).total_seconds() < CARD_DELAY_SECONDS
 
 
 def attempt_dict(a: VoiceCallAttempt) -> dict:
@@ -907,6 +918,11 @@ def _tick(db: Session, tenant_id) -> list[dict]:
         if qs.is_dnc(db, tenant_id, phone):
             lead.status = "DISPOSITIONED"
             lead.disposition = lead.disposition or "UNQUALIFIED"
+            lead.dispositioned_at = now
+            continue
+        if is_sold(db, tenant_id, phone):
+            lead.status = "DISPOSITIONED"   # already a client: never dialed again
+            lead.disposition = "ALREADY_SOLD"
             lead.dispositioned_at = now
             continue
         if not replies.is_test_number(phone) and not _window_ok(now, lead_state(db, lead), s, tenant_id):
@@ -1504,7 +1520,13 @@ def on_call_event(db: Session, att: VoiceCallAttempt, payload: dict) -> list[dic
         return connect_human(db, att)
     if status == "machine":
         if att.status == "CONNECTED" and att.human_at is None:
-            return _drop_early_voicemail(db, att, s)
+            if early_voicemail(att, now):
+                return _drop_early_voicemail(db, att, s)
+            # The agent is already talking to them. Detection often calls a
+            # person a machine (long greeting, noise) — never cut a live
+            # conversation; the agent marks Voicemail if it really was one.
+            db.commit()
+            return []
         if att.status not in IN_FLIGHT:
             db.commit()
             return []  # already bridged on the grace timer — the agent marks it Voicemail

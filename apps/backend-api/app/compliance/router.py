@@ -1321,7 +1321,8 @@ def all_deals_today(
     (defaults to today), with org-wide policy totals and the agent who logged
     each deal. Powers the admin All Deals page. ``all=true`` lifts the 500-row
     table cap — the page's CSV export asks for it."""
-    if current_user.role not in ("admin", "tenant_admin", "super_admin"):
+    # Head managers see every deal too (they can't trash, edit or see Trash).
+    if current_user.role not in ("admin", "tenant_admin", "super_admin", "head", "dev"):
         raise HTTPException(status_code=403, detail="Admins only")
 
     start, end, from_label, to_label = _eastern_range(from_, to)

@@ -19,10 +19,12 @@ type Settings = {
 type ListRow = {
   id: string; name: string; status: "RUNNING" | "PAUSED"; created_at: string | null;
   total_rows: number; imported: number;
-  skipped: { duplicates: number; dnc: number; invalid: number; medicare: number };
+  skipped: { duplicates: number; dnc: number; invalid: number; medicare: number; sold?: number };
   dnc_checked_on: string | null; dnc_ok: boolean; dnc_expires_on: string | null;
-  leads: Record<"READY" | "DIALING" | "CALLBACK" | "REACHED" | "RECYCLED" | "DNC" | "REMOVED", number>;
+  leads: Record<"READY" | "DIALING" | "CALLBACK" | "REACHED" | "RECYCLED" | "DNC" | "REMOVED" | "SOLD", number>;
   answered_30d: number; abandoned_30d: number; abandon_pct_30d: number;
+  /** Still to dial, split: due now vs waiting for a later time (today's try done / a later hour); next_due_at = first of those. */
+  due_now?: number; later?: number; next_due_at?: string | null;
   /** Who takes this list's calls (null = every Power Dialer agent), and how many are on the Dialer now. */
   agents: { user_id: string; name: string }[] | null; agents_online: number; medicare_ok: boolean;
 };
@@ -99,6 +101,17 @@ const when = (iso: string | null) => {
   const sameDay = d.toDateString() === new Date().toDateString();
   return (sameDay ? "" : d.toLocaleDateString([], { month: "short", day: "numeric" }) + " ")
     + d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+};
+/** "2:00 PM" today, "tomorrow 9:00 AM", else "Dec 7 9:00 AM". */
+const nextWhen = (iso: string | null | undefined) => {
+  if (!iso) return "";
+  const d = new Date(iso);
+  const t = d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  const tomorrow = new Date();
+  tomorrow.setDate(tomorrow.getDate() + 1);
+  if (d.toDateString() === new Date().toDateString()) return t;
+  if (d.toDateString() === tomorrow.toDateString()) return `tomorrow ${t}`;
+  return `${d.toLocaleDateString([], { month: "short", day: "numeric" })} ${t}`;
 };
 const errText = (e: unknown, fallback: string) => {
   const m = e instanceof Error ? e.message : "";
@@ -236,8 +249,8 @@ function ListsPanel({ lists, reload, limitPct }: { lists: ListRow[]; reload: () 
       if (!res.ok) throw new Error(body?.detail || "Upload failed");
       const r = body as ListRow;
       setPending(null);
-      const sk = r.skipped.duplicates + r.skipped.dnc + r.skipped.invalid + r.skipped.medicare;
-      setMsg({ ok: true, text: `${r.name}: ${r.imported.toLocaleString()} added${sk ? ` · ${sk} skipped (${r.skipped.duplicates} duplicate, ${r.skipped.dnc} Do-Not-Call, ${r.skipped.medicare} Medicare, ${r.skipped.invalid} no phone)` : ""}${r.dnc_ok ? "" : " · press Mark DNC checked on it to start dialing"}` });
+      const sk = r.skipped.duplicates + r.skipped.dnc + r.skipped.invalid + r.skipped.medicare + (r.skipped.sold || 0);
+      setMsg({ ok: true, text: `${r.name}: ${r.imported.toLocaleString()} added${sk ? ` · ${sk} skipped (${r.skipped.duplicates} duplicate, ${r.skipped.dnc} Do-Not-Call, ${r.skipped.sold || 0} already sold, ${r.skipped.medicare} Medicare, ${r.skipped.invalid} no phone)` : ""}${r.dnc_ok ? "" : " · press Mark DNC checked on it to start dialing"}` });
       reload();
     } catch (e) {
       setMsg({ ok: false, text: e instanceof Error ? e.message : "Upload failed" });
@@ -327,10 +340,17 @@ function ListsPanel({ lists, reload, limitPct }: { lists: ListRow[]; reload: () 
             const over = l.abandon_pct_30d >= limitPct;
             const running = l.status === "RUNNING";
             const done = l.leads.REACHED + l.leads.RECYCLED + l.leads.DNC;
+            // Nobody due right now (each person: one try a day, a new hour each day) — not "Dialing".
+            const later = l.later || 0;
+            const dueNow = l.due_now ?? (toDial - l.leads.DIALING);
+            const resting = toDial > 0 && later > 0 && dueNow <= 0 && l.leads.DIALING === 0;
+            const nextToday = !!l.next_due_at && new Date(l.next_due_at).toDateString() === new Date().toDateString();
             // ONE status that says what the list is really doing.
             const state = !running ? { t: "Paused", c: "bg-black/5 text-ink-muted", dot: "bg-black/25" }
               : !l.dnc_ok ? { t: "Needs DNC check", c: "bg-pending/12 text-pending", dot: "bg-pending" }
               : toDial === 0 ? { t: "Finished", c: "bg-black/5 text-ink-muted", dot: "bg-black/25" }
+              : resting ? { t: nextToday ? `Next dial ${nextWhen(l.next_due_at)}` : `Done for today · next dial ${nextWhen(l.next_due_at)}`,
+                            c: "bg-black/5 text-ink-muted", dot: "bg-black/25" }
               : l.agents_online === 0 ? { t: "Waiting for agents", c: "bg-pending/12 text-pending", dot: "bg-pending" }
               : { t: "Dialing", c: "bg-success/12 text-success", dot: "animate-pulse bg-success" };
             return (
@@ -355,10 +375,17 @@ function ListsPanel({ lists, reload, limitPct }: { lists: ListRow[]; reload: () 
                   </div>
                 </div>
                 <div className="mt-2 flex flex-wrap items-baseline gap-x-4 gap-y-0.5 text-xs text-ink-muted">
-                  <span><b className="tabular-nums text-ink">{toDial.toLocaleString()}</b> of {l.imported.toLocaleString()} to dial</span>
+                  <span><b className="tabular-nums text-ink">{toDial.toLocaleString()}</b> of {l.imported.toLocaleString()} to dial
+                    {later > 0 && (
+                      <span className="text-ink-faint" title="Each person gets one try a day (3 dials), at a new hour of their day each time">
+                        {" "}({Math.max(0, dueNow).toLocaleString()} due now · {later.toLocaleString()} waiting until {nextWhen(l.next_due_at)}{later > 1 ? " or later" : ""})
+                      </span>
+                    )}
+                  </span>
                   <span><b className="tabular-nums text-success">{l.leads.REACHED.toLocaleString()}</b> reached</span>
                   {l.leads.RECYCLED > 0 && <span><b className="tabular-nums text-pending">{l.leads.RECYCLED.toLocaleString()}</b> recycled</span>}
                   {l.leads.DNC > 0 && <span><b className="tabular-nums text-ink">{l.leads.DNC.toLocaleString()}</b> opted out</span>}
+                  {(l.leads.SOLD || 0) > 0 && <span title="A sale was logged for this number after upload: never dialed again"><b className="tabular-nums text-ink">{l.leads.SOLD.toLocaleString()}</b> already sold</span>}
                   <span className="ml-auto text-[11px]" title={`${l.abandoned_30d} abandoned of ${l.answered_30d} answered, last 30 days (limit ${limitPct}%)`}>
                     Abandoned <b className={`tabular-nums ${over ? "text-danger" : "text-ink"}`}>{l.abandon_pct_30d}%</b>
                     <span className="text-ink-faint"> / {limitPct}%</span>
@@ -377,6 +404,7 @@ function ListsPanel({ lists, reload, limitPct }: { lists: ListRow[]; reload: () 
                   <div className="mt-1 text-[11px] text-ink-faint">
                     Uploaded {when(l.created_at)}
                     {l.skipped.medicare > 0 && <span title="Medicare leads can't be cold called without permission (CMS)"> · {l.skipped.medicare} Medicare skipped</span>}
+                    {(l.skipped.sold || 0) > 0 && <span title="These numbers already bought: sold clients are never cold called"> · {l.skipped.sold} already sold skipped</span>}
                   </div>
                 </div>
               </li>

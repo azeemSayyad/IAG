@@ -204,7 +204,7 @@ def test_upload_skips_bad_duplicate_and_dnc(env):
            "Di Fox,(305) 555-1003,Florida\nEd Kim,3055551004,florida\n")
     out = lists.upload(env.db, env.tenant, csv, "x.csv", None)
     assert out["imported"] == 2
-    assert out["skipped"] == {"duplicates": 1, "dnc": 1, "invalid": 1, "medicare": 0}
+    assert out["skipped"] == {"duplicates": 1, "dnc": 1, "invalid": 1, "medicare": 0, "sold": 0}
 
 
 def test_rule1_dials_agents_times_ratio(env):
@@ -1192,3 +1192,109 @@ def test_medicare_rows_kept_with_permission(env):
     csv = "Name,Phone,State,Plan\nAnn Lee,3055552101,NY,Medicare Advantage\nBob Ray,3055552102,NY,ACA\n"
     out = lists.upload(env.db, env.tenant, csv, "m.csv", None, dnc_checked_on="2026-11-23", medicare_ok=True)
     assert out["imported"] == 2 and out["skipped"]["medicare"] == 0 and out["medicare_ok"] is True
+
+
+# ---- Stan, 2026-12-05: live people cut off as "voicemail" ---------------------------------------
+
+def _answered(env, *, free=True):
+    amy, _ = env.agent("Amy", status="AVAILABLE" if free else "ON_CALL")
+    env.settings.lines_per_agent = 1.0
+    env.upload(1)
+    env.engine.tick(env.db, env.tenant)
+    att = _cold_atts(env)[0]
+    env.calls.on_answer(env.db, att, att.call_uuid)
+    return att
+
+
+def test_voicemail_verdict_after_card_shows_never_cuts_the_call(env):
+    att = _answered(env)
+    assert att.status == "CONNECTED"
+    env.clock["now"] += timedelta(seconds=5)          # the agent sees the card, they are talking
+    _ev(env, att, "machine")
+    assert att.status == "CONNECTED" and att.call_uuid not in env.hangups
+    assert _lead(env, att).status == "REACHED"        # the agent decides (marks Voicemail if it was one)
+
+
+def test_voicemail_verdict_while_card_hidden_still_drops(env):
+    att = _answered(env)
+    env.clock["now"] += timedelta(seconds=1)
+    _ev(env, att, "machine")
+    assert att.status == "MACHINE" and att.call_uuid in env.hangups
+    assert _lead(env, att).status == "READY"
+
+
+def test_voicemail_verdict_on_hold_keeps_them_waiting(env):
+    att = _answered(env, free=False)
+    assert att.status == "HOLDING"
+    _ev(env, att, "machine")
+    assert att.status == "HOLDING" and att.call_uuid not in env.hangups
+    _ev(env, att, "completed")                        # it hung up by itself: a machine after all
+    lead = _lead(env, att)
+    assert att.status == "MACHINE" and lead.status == "READY" and lead.last_result != "CALLBACK"
+
+
+# ---- Stan, 2026-12-05: sold clients kept getting called ---------------------------------------
+
+def _sale(env, phone):
+    from app.models.agent import Agent
+    from app.models.compliance import Deal
+    from app.models.user import User
+
+    u = User(tenant_id=env.tenant, email=f"seller-{uuid.uuid4().hex[:6]}@t.test", password_hash="x",
+             first_name="Sel", last_name="Ler", role="agent", status="active")
+    env.db.add(u)
+    env.db.flush()
+    a = Agent(tenant_id=env.tenant, user_id=u.id)
+    env.db.add(a)
+    env.db.flush()
+    env.db.add(Deal(tenant_id=env.tenant, agent_id=a.id, customer_phone=phone, carrier="X", carrier_key="x",
+                    state="NY"))
+    env.db.commit()
+
+
+def test_sold_numbers_skipped_on_upload(env):
+    _sale(env, "(305) 555-1001")
+    out = env.upload(3)                                # 3055551000..1002
+    assert out["imported"] == 2 and out["skipped"]["sold"] == 1
+
+
+def test_sale_logged_after_upload_is_never_dialed(env):
+    from app.models.cold_dialer import ColdLead
+
+    env.agent("Amy")
+    env.settings.lines_per_agent = 1.0
+    env.upload(1)                                      # 3055551000
+    _sale(env, "+1 305 555 1000")
+    env.engine.tick(env.db, env.tenant)
+    assert env.dialed == []
+    env.db.expire_all()
+    assert env.db.query(ColdLead).filter(ColdLead.tenant_id == env.tenant).one().status == "SOLD"
+
+
+def test_agent_marked_sale_counts_as_sold(env):
+    from app.compliance.sold import is_sold, sold_numbers
+    from app.models.sms import VoiceCallAttempt
+
+    env.db.add(VoiceCallAttempt(tenant_id=env.tenant, phone_number="+13055552000", direction="outbound",
+                                status="COMPLETED", disposition="SALE"))
+    env.db.flush()
+    assert is_sold(env.db, env.tenant, "305-555-2000")
+    assert not is_sold(env.db, env.tenant, "305-555-2001")
+    assert sold_numbers(env.db, env.tenant, ["(305) 555-2000", "13055552001"]) == {"3055552000"}
+
+
+def test_list_says_when_nobody_is_due_until_tomorrow(env):
+    from app.cold_dialer import lists
+
+    env.agent("Amy")
+    env.settings.lines_per_agent = 1.0
+    out = env.upload(2)
+    row = lists.list_dict(env.db, env.db.get(lists.ColdList, out["id"]))
+    assert row["due_now"] == 2 and row["later"] == 0 and row["next_due_at"] is None
+    env.engine.tick(env.db, env.tenant)
+    att = _cold_atts(env, ("DIALING",))[0]
+    _ev(env, att, "busy")                              # rejected: today's try for this person is over
+    env.db.expire_all()
+    row = lists.list_dict(env.db, env.db.get(lists.ColdList, out["id"]))
+    assert row["later"] == 1 and row["due_now"] == 1   # one waits for tomorrow, the other is still due
+    assert row["next_due_at"].startswith("2026-11-24")
