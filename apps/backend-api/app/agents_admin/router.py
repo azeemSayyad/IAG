@@ -18,7 +18,7 @@ from app.voice_dialer.router import _audit, _flush, _run
 
 router = APIRouter(tags=["agents-admin"])
 
-_require_owner = require_role("super_admin")
+_require_owner = require_role("super_admin", "head")   # + Head Manager (Stan, 2026-12-06)
 
 
 class Beat(BaseModel):

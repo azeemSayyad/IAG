@@ -38,7 +38,7 @@ http://127.0.0.1:5500/login.html (admin@local.test / Admin123!, agent@local.test
 | Text campaigns, Expenses | super_admin (+ dev) |
 | Meetings `/sms/#/meetings` | everyone signed in (own invites); super_admin (+ dev) manages |
 | Power Dialer `/sms/#/cold` | super_admin, head (+ dev) — `canSeePowerDialer` |
-| Agents `/sms/#/agents` | super_admin (+ dev) — `canSeeAgents` |
+| Agents `/sms/#/agents` | super_admin, head (+ dev) — `canSeeAgents` |
 
 Sidebar links come from THREE places — change all that apply: static `.html`
 pages, `prefs-extras.js` / `services/error-boundary.js` (injected links), and

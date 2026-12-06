@@ -90,6 +90,9 @@ def test_only_super_admin_sees_the_page():
     with pytest.raises(HTTPException):
         r._require_owner(SimpleNamespace(role="agent"))
     assert r._require_owner(SimpleNamespace(role="dev")).role == "dev"
+    assert r._require_owner(SimpleNamespace(role="head")).role == "head"        # Head Manager too
+    with pytest.raises(HTTPException):
+        r._require_owner(SimpleNamespace(role="manager"))
 
 
 def test_everyone_but_me_with_legacy_roles(e):
@@ -270,3 +273,35 @@ def test_listen_in_the_simulator(e, monkeypatch):
     amy = e.user("Amy", status="AVAILABLE", ready=True, line=True)
     data, _ = monitor.start_agent(e.db, e.tenant, e.boss, amy.id)
     assert data["status"] == "LIVE" and data["simulated"] and data["where"] == "line"
+
+
+def test_talked_counts_only_real_conversations(e):
+    """Stan, 2026-12-06: 760 'talked' counted every call put through, voicemails too."""
+    amy = e.user("Amy", status="AVAILABLE")
+    e.call(amy, status="COMPLETED", ago=900, length=240)                         # conversation
+    e.call(amy, status="MACHINE", ago=800, length=3)                             # detector hung up
+    e.call(amy, status="COMPLETED", ago=700, length=25, disposition="VOICEMAIL")  # agent marked it
+    e.call(amy, status="COMPLETED", ago=600, length=8)                           # hung up on hello
+    _, start, end = svc.bounds("today", None, None)
+    if _now() - timedelta(minutes=20) < start:
+        pytest.skip("too close to the start of the Eastern day")
+    st = svc.stats(e.db, e.tenant, [amy.id], start, end)[amy.id]
+    assert st["calls"] == 4 and st["talked"] == 1 and st["voicemails"] == 2 and st["short_calls"] == 1
+    assert st["talk_seconds"] == 248                                             # voicemails left out
+
+
+def test_a_break_left_open_counts_two_hours_at_most(e):
+    from app.models.sms import SmsAgentBreak
+
+    amy = e.user("Amy", status="AWAY")
+    e.db.add(SmsAgentBreak(tenant_id=e.tenant, user_id=amy.id, reason="Lunch",
+                           started_at=_now() - timedelta(days=3)))               # never ended
+    e.db.add(SmsAgentBreak(tenant_id=e.tenant, user_id=amy.id, reason="Break",
+                           started_at=_now() - timedelta(days=2, hours=10),
+                           ended_at=_now() - timedelta(days=2)))                  # ended 10 h later
+    e.db.commit()
+    start, end = svc.period_bounds("custom", (_now() - timedelta(days=6)).date().isoformat(), _now().date().isoformat())
+    st = svc.stats(e.db, e.tenant, [amy.id], start, end)[amy.id]
+    assert st["breaks"] == 2 and st["break_seconds"] == 4 * 3600
+    d = svc.detail(e.db, e.tenant, e.boss, amy.id, "custom", (_now() - timedelta(days=6)).date().isoformat(), _now().date().isoformat())
+    assert all(b["capped"] and b["seconds"] == 7200 for b in d["breaks"])

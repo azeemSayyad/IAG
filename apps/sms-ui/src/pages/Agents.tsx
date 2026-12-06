@@ -22,7 +22,8 @@ type Live = {
 };
 type Presence = { page: string | null; title: string | null; visible: boolean; seen_at: string; on_portal: boolean };
 type Stats = {
-  calls: number; talked: number; talk_seconds: number; dialer_calls: number; manual_calls: number;
+  /** talked = real conversations (30 s+, not voicemail); voicemails / short_calls = the rest that reached them. */
+  calls: number; talked: number; voicemails?: number; short_calls?: number; talk_seconds: number; dialer_calls: number; manual_calls: number;
   deals: number; marked_sale: number; appointments: number; break_seconds: number; breaks: number;
   finishing_seconds: number; leads_worked: number;
 };
@@ -36,7 +37,7 @@ type Call = {
   client: string | null; phone: string; status: string; result: string | null; talk_seconds: number | null;
   recording: string | null; live: boolean;
 };
-type Brk = { reason: string; started_at: string; ended_at: string | null; seconds: number };
+type Brk = { reason: string; started_at: string; ended_at: string | null; seconds: number; capped?: boolean };
 type Detail = { agent: Row; calls: Call[]; breaks: Brk[]; listen_available: boolean };
 
 const btnCls = "rounded-lg bg-accent px-3 py-1.5 text-xs font-bold text-white hover:bg-accent-hover disabled:opacity-50";
@@ -268,7 +269,7 @@ function AgentDrawer({ userId, qs, periodLabel, onClose, now }: {
           </div>
           <div className="grid grid-cols-3 gap-2">
             <Tile label="Calls" value={s.calls} sub={`${s.dialer_calls} dialer · ${s.manual_calls} by hand`} />
-            <Tile label="Talked" value={s.talked} sub={dur(s.talk_seconds)} />
+            <Tile label="Conversations" value={s.talked} sub={`${dur(s.talk_seconds)} · ${s.voicemails ?? 0} voicemails · ${s.short_calls ?? 0} short`} />
             <Tile label="Sales" value={s.deals} sub={`${s.marked_sale} marked Sale`} />
             <Tile label="Appointments" value={s.appointments} />
             <Tile label="Breaks" value={dur(s.break_seconds)} sub={`${s.breaks} break${s.breaks === 1 ? "" : "s"}`} />
@@ -314,7 +315,12 @@ function AgentDrawer({ userId, qs, periodLabel, onClose, now }: {
                   <li key={b.started_at} className="flex items-baseline justify-between gap-2 py-1.5 text-xs">
                     <span className="font-semibold text-ink">{b.reason}</span>
                     <span className="text-ink-muted">
-                      {time(b.started_at)} – {b.ended_at ? time(b.ended_at) : "now"} · <b className="text-ink">{dur(b.ended_at ? b.seconds : (now - new Date(b.started_at).getTime()) / 1000)}</b>
+                      {time(b.started_at)} – {b.ended_at ? time(b.ended_at) : "now"} · <b className="text-ink">{dur(b.ended_at || b.capped ? b.seconds : (now - new Date(b.started_at).getTime()) / 1000)}</b>
+                      {b.capped && (
+                        <span className="ml-1 text-pending" title="Longer than 2 hours — counted as 2 h">
+                          ({b.ended_at ? "ended late" : "left open"}, counted 2h max)
+                        </span>
+                      )}
                     </span>
                   </li>
                 ))}
@@ -417,7 +423,9 @@ export default function Agents() {
                   <th className="py-2 pr-3">Right now</th>
                   <th className="py-2 pr-3">Portal page</th>
                   <th className="py-2 pr-3 text-right">Calls</th>
-                  <th className="py-2 pr-3 text-right">Talked</th>
+                  <th className="py-2 pr-3 text-right" title="Real conversations: 30 seconds or longer, not a voicemail">Talked</th>
+                  <th className="py-2 pr-3 text-right" title="Voicemails that reached the agent (hung up by the detector or marked Voicemail)">Voicemails</th>
+                  <th className="py-2 pr-3 text-right" title="Under 30 seconds: hung up on the hello, wrong person…">Short</th>
                   <th className="py-2 pr-3 text-right">Talk time</th>
                   <th className="py-2 pr-3 text-right">Sales</th>
                   <th className="py-2 pr-3 text-right">Appts</th>
@@ -436,7 +444,9 @@ export default function Agents() {
                     <td className="max-w-[16rem] py-2 pr-3"><StatusCell live={r.live} now={now} /></td>
                     <td className="max-w-[14rem] py-2 pr-3"><PresenceCell p={r.presence} now={now} /></td>
                     <td className="py-2 pr-3 text-right tabular-nums">{r.stats.calls}</td>
-                    <td className="py-2 pr-3 text-right tabular-nums">{r.stats.talked}</td>
+                    <td className="py-2 pr-3 text-right tabular-nums font-semibold">{r.stats.talked}</td>
+                    <td className="py-2 pr-3 text-right tabular-nums text-ink-muted">{r.stats.voicemails ?? 0}</td>
+                    <td className="py-2 pr-3 text-right tabular-nums text-ink-muted">{r.stats.short_calls ?? 0}</td>
                     <td className="py-2 pr-3 text-right tabular-nums">{dur(r.stats.talk_seconds)}</td>
                     <td className="py-2 pr-3 text-right tabular-nums" title={`${r.stats.deals} logged · ${r.stats.marked_sale} calls marked Sale`}>
                       {r.stats.deals}{r.stats.marked_sale !== r.stats.deals ? <span className="text-xs text-ink-muted"> / {r.stats.marked_sale}</span> : null}
@@ -452,6 +462,7 @@ export default function Agents() {
               </tbody>
             </table>
             <p className="mt-2 text-[0.7rem] text-ink-faint">
+              Calls = calls that reached the agent. Talked = real conversations (30 s or longer, not a voicemail); Voicemails and Short (under 30 s) are the rest. Talk time leaves voicemails out.
               Sales = sales logged (households) / calls marked Sale. Listening needs the agent's phone line open (Dialer mode in Lead Manager); you follow them from call to call.
             </p>
           </div>

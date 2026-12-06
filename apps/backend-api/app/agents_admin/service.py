@@ -9,7 +9,7 @@ from __future__ import annotations
 import uuid
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import and_, func, true
+from sqlalchemy import and_, func, not_, or_, true
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
@@ -237,19 +237,35 @@ def _talk_expr():
     return func.extract("epoch", VoiceCallAttempt.ended_at - VoiceCallAttempt.connected_at)
 
 
+# "Talked" = a real conversation (Stan, 2026-12-06: 760 "talked" counted every call put
+# through, voicemails included). A call that reached the agent is one of:
+#   voicemail     - the detector hung it up after it reached them, or they marked it Voicemail
+#   conversation  - not a voicemail, CONVERSATION_SECONDS or longer
+#   short         - not a voicemail, shorter (hung up on the hello, wrong person...)
+CONVERSATION_SECONDS = 30
+
+
 def stats(db: Session, tenant_id, ids: list, start, end) -> dict:
     """user id -> numbers for the period."""
     now = _now()
-    out = {i: {"calls": 0, "talked": 0, "talk_seconds": 0, "dialer_calls": 0, "manual_calls": 0,
+    out = {i: {"calls": 0, "talked": 0, "voicemails": 0, "short_calls": 0, "talk_seconds": 0,
+               "dialer_calls": 0, "manual_calls": 0,
                "deals": 0, "marked_sale": 0, "appointments": 0, "break_seconds": 0, "breaks": 0,
                "finishing_seconds": 0, "leads_worked": 0} for i in ids}
     if not ids:
         return out
 
-    for uid, n, talked, talk in (
+    reached = VoiceCallAttempt.connected_at.isnot(None)
+    # coalesce: a NULL disposition would make the NOT below NULL and drop real calls
+    vm = or_(VoiceCallAttempt.status == "MACHINE", func.coalesce(VoiceCallAttempt.disposition, "") == "VOICEMAIL")
+    secs = func.extract("epoch", func.coalesce(VoiceCallAttempt.ended_at, func.now()) - VoiceCallAttempt.connected_at)
+    real = and_(reached, not_(vm))
+    for uid, n, talked, vms, short, talk in (
         db.query(VoiceCallAttempt.agent_user_id, func.count(VoiceCallAttempt.id),
-                 func.count(VoiceCallAttempt.connected_at),
-                 func.coalesce(func.sum(_talk_expr()), 0))
+                 func.count(VoiceCallAttempt.id).filter(real, secs >= CONVERSATION_SECONDS),
+                 func.count(VoiceCallAttempt.id).filter(reached, vm),
+                 func.count(VoiceCallAttempt.id).filter(real, secs < CONVERSATION_SECONDS),
+                 func.coalesce(func.sum(secs).filter(real), 0))
         .filter(VoiceCallAttempt.tenant_id == tenant_id, VoiceCallAttempt.agent_user_id.in_(ids),
                 _between(VoiceCallAttempt.created_at, start, end))
         .group_by(VoiceCallAttempt.agent_user_id).all()
@@ -258,10 +274,16 @@ def stats(db: Session, tenant_id, ids: list, start, end) -> dict:
         o["dialer_calls"] += n
         o["calls"] += n
         o["talked"] += talked
+        o["voicemails"] += vms
+        o["short_calls"] += short
         o["talk_seconds"] += int(talk or 0)
 
-    for uid, n, talked, talk in (
-        db.query(ManualCall.user_id, func.count(ManualCall.id), func.count(ManualCall.answered_at),
+    answered = ManualCall.answered_at.isnot(None)
+    long_enough = func.coalesce(ManualCall.duration_seconds, 0) >= CONVERSATION_SECONDS
+    for uid, n, talked, short, talk in (
+        db.query(ManualCall.user_id, func.count(ManualCall.id),
+                 func.count(ManualCall.id).filter(answered, long_enough),
+                 func.count(ManualCall.id).filter(answered, not_(long_enough)),
                  func.coalesce(func.sum(func.coalesce(ManualCall.duration_seconds, 0)).filter(
                      ManualCall.answered_at.isnot(None)), 0))
         .filter(ManualCall.tenant_id == tenant_id, ManualCall.user_id.in_(ids),
@@ -272,6 +294,7 @@ def stats(db: Session, tenant_id, ids: list, start, end) -> dict:
         o["manual_calls"] += n
         o["calls"] += n
         o["talked"] += talked
+        o["short_calls"] += short
         o["talk_seconds"] += int(talk or 0)
 
     # Sales logged (one per application: a household is one sale), not in Trash.
@@ -302,7 +325,7 @@ def stats(db: Session, tenant_id, ids: list, start, end) -> dict:
         out[uid]["leads_worked"] = n
 
     for b in _breaks_q(db, tenant_id, ids, start, end).all():
-        secs = _overlap(b.started_at, b.ended_at or now, start, end or now)
+        secs = _overlap(b.started_at, _break_end(b, now), start, end or now)
         out[b.user_id]["break_seconds"] += secs
         out[b.user_id]["breaks"] += 1
 
@@ -321,6 +344,16 @@ def stats(db: Session, tenant_id, ids: list, start, end) -> dict:
     ):
         out[uid]["finishing_seconds"] = int(secs or 0)
     return out
+
+
+# A break counts for at most this long (Stan, 2026-12-06: a break started and never
+# ended — or ended days later — showed 156 h of breaks in a week).
+BREAK_CAP = timedelta(hours=2)
+
+
+def _break_end(b, now: datetime) -> datetime:
+    """When a break stops counting: its end (now if still open), at most BREAK_CAP in."""
+    return min(b.ended_at or now, b.started_at + BREAK_CAP)
 
 
 def _breaks_q(db: Session, tenant_id, ids, start, end):
@@ -415,7 +448,9 @@ def detail(db: Session, tenant_id, viewer, user_id, period="today", date_from=No
 
     breaks = [
         {"reason": b.reason, "started_at": _iso(b.started_at), "ended_at": _iso(b.ended_at),
-         "seconds": int(((b.ended_at or now) - b.started_at).total_seconds())}
+         "seconds": int((_break_end(b, now) - b.started_at).total_seconds()),
+         # longer than BREAK_CAP: never ended ("left open") or ended much later — counted as BREAK_CAP
+         "capped": (b.ended_at or now) - b.started_at > BREAK_CAP}
         for b in _breaks_q(db, tenant_id, [u.id], start, end).order_by(SmsAgentBreak.started_at.desc()).all()
     ]
     from app.voice_dialer import telnyx

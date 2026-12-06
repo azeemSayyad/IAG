@@ -271,9 +271,9 @@
       if (isOwner || role === 'head') {
         items.push({ href: '/sms/#/cold', label: 'Power Dialer', svg: '<path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.8 19.8 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6A19.8 19.8 0 0 1 2.12 4.18 2 2 0 0 1 4.1 2h3a2 2 0 0 1 2 1.72c.13.96.36 1.9.7 2.81a2 2 0 0 1-.45 2.11L8.1 9.9a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45c.91.34 1.85.57 2.81.7A2 2 0 0 1 22 16.92Z"/><path d="M15 3h6v6"/><path d="m21 3-6 6"/>' });
       }
-      // Agents (live status, their day, listen in) — owner only, like the backend's
-      // require_role("super_admin") on /agents-admin. Mirrors canSeeAgents() in lib/auth.ts.
-      if (isOwner) {
+      // Agents (live status, their day, listen in) — owner + Head Manager, like the backend's
+      // require_role("super_admin", "head") on /agents-admin. Mirrors canSeeAgents() in lib/auth.ts.
+      if (isOwner || role === 'head') {
         items.push({ href: '/sms/#/agents', label: 'Agents', svg: '<path d="M3 14v-2a9 9 0 0 1 18 0v2"/><path d="M21 19a2 2 0 0 1-2 2h-1v-7h3z"/><path d="M3 19a2 2 0 0 0 2 2h1v-7H3z"/>' });
       }
       // Sales Dashboard (admin-class, Head Manager included) is bundled into the
