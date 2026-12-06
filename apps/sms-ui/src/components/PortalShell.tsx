@@ -1,7 +1,7 @@
 import { NavLink, Outlet } from "react-router-dom";
 import { useEffect, useRef, useState } from "react";
 import { api } from "../lib/api";
-import { getRole, isAdmin, isAdminClass, isOwner, canSeePowerDialer, canSeeQueue, canSeeManager, canSeeMonitoring, canSeeTraining, logout } from "../lib/auth";
+import { getRole, isAdmin, isAdminClass, isOwner, canSeePowerDialer, canSeeAgents, canSeeQueue, canSeeManager, canSeeMonitoring, canSeeTraining, logout } from "../lib/auth";
 import { getSocket } from "../lib/socket";
 import { leadOfferedSound } from "../lib/sound";
 import LeadOfferOverlay from "./LeadOfferOverlay";
@@ -78,6 +78,8 @@ const SMS_LINKS: { to: string; label: string; icon: string; show: () => boolean 
   { to: "/manager", label: "SMS Manager", icon: "users", show: canSeeManager },
   { to: "/dialer", label: "Auto Dialer", icon: "phone", show: canSeeManager },
   { to: "/cold", label: "Power Dialer", icon: "phone", show: canSeePowerDialer },
+  // Agents (live status, their day, listen in): owner only (static sidebar: error-boundary.js).
+  { to: "/agents", label: "Agents", icon: "headset", show: canSeeAgents },
   { to: "/monitoring", label: "SMS Monitoring", icon: "activity", show: canSeeMonitoring },
 ];
 
@@ -96,6 +98,15 @@ function Icon({ name }: { name: string }) {
         <svg {...common}>
           <path d="M22 10 12 5 2 10l10 5 10-5Z" />
           <path d="M6 12v5c0 1.5 3 3 6 3s6-1.5 6-3v-5" />
+        </svg>
+      );
+    case "headset":
+      // Agents page — matches the static sidebar's Agents icon (error-boundary.js).
+      return (
+        <svg {...common}>
+          <path d="M3 14v-2a9 9 0 0 1 18 0v2" />
+          <path d="M21 19a2 2 0 0 1-2 2h-1v-7h3z" />
+          <path d="M3 19a2 2 0 0 0 2 2h1v-7H3z" />
         </svg>
       );
     case "video":

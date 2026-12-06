@@ -433,6 +433,12 @@ def to_texml(script: list[dict]) -> str:
             flush()
             out.append(_dial(item, record))
             record = None
+        elif action == "redirect":
+            # Ask our answer URL again (a listener following an agent, monitor.py).
+            flush()
+            url = _url0(item.get("url"))
+            if url:
+                out.append(f"<Redirect{_attrs(method='POST')}>{escape(url)}</Redirect>")
         else:
             flush()
             logger.info("telnyx: script action %r has no TeXML equivalent", action)

@@ -38,6 +38,7 @@ http://127.0.0.1:5500/login.html (admin@local.test / Admin123!, agent@local.test
 | Text campaigns, Expenses | super_admin (+ dev) |
 | Meetings `/sms/#/meetings` | everyone signed in (own invites); super_admin (+ dev) manages |
 | Power Dialer `/sms/#/cold` | super_admin, head (+ dev) — `canSeePowerDialer` |
+| Agents `/sms/#/agents` | super_admin (+ dev) — `canSeeAgents` |
 
 Sidebar links come from THREE places — change all that apply: static `.html`
 pages, `prefs-extras.js` / `services/error-boundary.js` (injected links), and
@@ -161,6 +162,30 @@ once per meeting (details, who created it and when; again if time/link change; n
 Meet: Edit → paste a new link, open pages update live (`inapp_message` kind `meeting`). Agents go Offline
 themselves; recordings are added by hand to Training. Tests: `tests/unit/test_meetings.py`,
 `.localpreview/verify-meetings.mjs` (against :8000, serve.py has no WebSockets).
+
+## Agents — `app/agents_admin/`, page `pages/Agents.tsx` (Stan, 2026-12-06, migration 087)
+
+super_admin (+ dev) sees every active user but himself (legacy roles "(legacy)"): **right now** (always live)
+— Offline / Waiting / On break (since) / On a call (who, how long, Auto / Power / inbound / by hand) /
+Dialing / Finishing a lead (hung up, choosing the result; same rule as `cold_dialer.engine.agent_capacity`) /
+Working a pool lead / Listening in; **portal page** + last seen; and stats for a period (Today / Yesterday /
+week / month / custom, Eastern, `voice_dialer.service.period_bounds`): calls (dialer + manual), talked, talk
+time, sales logged (households) / calls marked Sale, appointments, break time, ≈ finishing time, leads taken.
+Click = drawer with their calls (recordings) and breaks.
+- **Presence:** `apps/frontendall/presence.js` POSTs `/presence` (path + hash, title, visible) on load,
+  hashchange, tab show/hide, every 30 s while visible → `user_presence` (one row per user; a background tab
+  doesn't overwrite a fresh visible one). Older than 2 min = "not on the portal". Loaded by `prefs-extras.js`
+  and `sms-ui/index.html` (bump its `?v=` in both).
+- **Listen any time** (`POST /agents-admin/agents/{id}/listen` → `monitor.start_agent`; ends with the usual
+  `/voice/dialer/monitor/{id}/end`): a `voice_monitors` row with `agent_user_id` (attempt_id NULL between
+  calls). Muted in the agent's own room (`conversation_name`) between calls, in the call's room during one.
+  Following: the agent leaving their room for a call ends it → the listener's TeXML `<Redirect>`s to our
+  answer URL → placed where the agent is now; a call ending moves the listener back (`end_for_attempts` →
+  `_follow`, never left in the call room — it must empty for the recording); the dialer tick (`sweep`)
+  fixes any miss and ends the session when the line closes. No line (SMS leads / offline) = "No phone line
+  open"; a manual (Dial drawer) call has no room = can't be heard. Agents are not told (owner). Whisper only
+  while on a call. The real carrier path (Redirect after a room ends, transfer of the listener's leg) is
+  UNVERIFIED live — the simulator only fakes the answer. Tests: `tests/unit/test_agents_admin.py`.
 
 ## Power Dialer (super_admin + head; was "Cold Calling") — `app/cold_dialer/`, page `/sms/#/cold`
 

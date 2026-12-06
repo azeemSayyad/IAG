@@ -155,6 +155,12 @@ export function canSeePowerDialer(): boolean {
   return isOwner() || roleName() === "head";
 }
 
+// Agents page (live status, each agent's day, listen in): the owner only (Stan,
+// 2026-12-06). Mirrors the backend's require_role("super_admin") on /agents-admin.
+export function canSeeAgents(): boolean {
+  return isOwner();
+}
+
 // Per-page SMS visibility rules:
 //   - SMS Queue:      agents + head + dev      (other admin-class do NOT see it)
 //   - SMS Manager:    manager-class + admin + dev

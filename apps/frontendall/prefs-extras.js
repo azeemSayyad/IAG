@@ -42,6 +42,13 @@
     (document.head || document.documentElement).appendChild(_mtg);
   }
 
+  // Presence beacon (which page each user has open, for the Agents page), on every portal page.
+  if(!document.getElementById('presenceScript')){
+    var _pr = document.createElement('script');
+    _pr.id = 'presenceScript'; _pr.src = '/presence.js?v=1'; _pr.defer = true;
+    (document.head || document.documentElement).appendChild(_pr);
+  }
+
   try {
     var D = document.documentElement;
     // Apply the saved font-size on EVERY page. Many pages have no inline applier,

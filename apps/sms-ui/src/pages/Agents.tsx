@@ -1,0 +1,464 @@
+/* Agents (Stan, 2026-12-06): every user but me — what they are doing right now, where they
+ * are in the portal, their numbers for a period, and a click for their day (calls with
+ * recordings, breaks). super_admin + dev. Listen: hear an agent at any time through their
+ * open phone line — between calls (their own room) and during them (the server follows
+ * them, app/voice_dialer/monitor.py). Agents are not told (owner's decision). */
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { api } from "../lib/api";
+import { getAccessToken } from "../lib/auth";
+import { getSocket } from "../lib/socket";
+import { endMonitor, nudgeMonitor, startAgentMonitor } from "../lib/voice";
+import { useMonitor } from "../components/ListenIn";
+import RecordingPlayer from "../components/RecordingPlayer";
+import { Drawer } from "../components/Drawer";
+
+type Period = "today" | "yesterday" | "week" | "month" | "custom";
+type PeriodSel = { period: Period; from: string; to: string };
+type Live = {
+  state: "offline" | "waiting" | "break" | "on_call" | "dialing" | "finishing" | "working" | "listening";
+  label: string; since: string | null; line_open: boolean; dialer: boolean; dialer_mode: string | null;
+  reason?: string | null; client?: string | null; listening_to?: string;
+  call?: { kind: string; kind_label: string; client: string | null; phone: string; attempt_id?: string };
+};
+type Presence = { page: string | null; title: string | null; visible: boolean; seen_at: string; on_portal: boolean };
+type Stats = {
+  calls: number; talked: number; talk_seconds: number; dialer_calls: number; manual_calls: number;
+  deals: number; marked_sale: number; appointments: number; break_seconds: number; breaks: number;
+  finishing_seconds: number; leads_worked: number;
+};
+type Row = {
+  user_id: string; name: string; email: string; role: string; role_label: string; legacy: boolean;
+  live: Live | null; presence: Presence | null; stats: Stats;
+};
+type List = { agents: Row[]; listen_available: boolean; simulated: boolean };
+type Call = {
+  id: string; source: "dialer" | "manual"; kind: string; kind_label: string; at: string | null;
+  client: string | null; phone: string; status: string; result: string | null; talk_seconds: number | null;
+  recording: string | null; live: boolean;
+};
+type Brk = { reason: string; started_at: string; ended_at: string | null; seconds: number };
+type Detail = { agent: Row; calls: Call[]; breaks: Brk[]; listen_available: boolean };
+
+const btnCls = "rounded-lg bg-accent px-3 py-1.5 text-xs font-bold text-white hover:bg-accent-hover disabled:opacity-50";
+const btnGhost = "rounded-lg border border-hairline bg-white px-3 py-1.5 text-xs font-semibold text-ink hover:bg-black/5 disabled:opacity-50";
+const PERIODS: [Period, string][] = [
+  ["today", "Today"], ["yesterday", "Yesterday"], ["week", "This week"], ["month", "This month"], ["custom", "Custom"],
+];
+const TONE: Record<Live["state"], string> = {
+  on_call: "bg-success/12 text-success",
+  dialing: "bg-pending/12 text-pending",
+  finishing: "bg-pending/12 text-pending",
+  working: "bg-accent/10 text-accent",
+  waiting: "bg-accent/10 text-accent",
+  listening: "bg-accent/10 text-accent",
+  break: "bg-danger/10 text-danger",
+  offline: "bg-black/5 text-ink-faint",
+};
+// SPA routes (#/x) and static pages, by name.
+const SPA_PAGES: Record<string, string> = {
+  queue: "Lead Manager", manager: "SMS Manager", dialer: "Auto Dialer", cold: "Power Dialer",
+  healthsherpa: "HealthSherpa Auth", meetings: "Meetings", training: "Training", agents: "Agents",
+  "sales-dashboard": "Sales Dashboard", expenses: "Expenses", contacts: "Contacts", monitoring: "SMS Monitoring",
+};
+
+/** Eastern calendar day, YYYY-MM-DD (the server counts days in Eastern time). */
+function isoDay(d = new Date()): string {
+  return d.toLocaleDateString("en-CA", { timeZone: "America/New_York" });
+}
+function dur(sec: number | null | undefined): string {
+  if (sec == null) return "—";
+  const s = Math.max(0, Math.round(sec));
+  const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), r = s % 60;
+  if (h) return `${h}h ${String(m).padStart(2, "0")}m`;
+  if (m) return `${m}m ${String(r).padStart(2, "0")}s`;
+  return `${r}s`;
+}
+function ago(iso: string | null | undefined, now: number): string {
+  if (!iso) return "";
+  const s = Math.max(0, Math.round((now - new Date(iso).getTime()) / 1000));
+  if (s < 60) return `${s} s ago`;
+  if (s < 3600) return `${Math.floor(s / 60)} min ago`;
+  if (s < 86400) return `${Math.floor(s / 3600)} h ago`;
+  return new Date(iso).toLocaleDateString([], { month: "short", day: "numeric" });
+}
+function since(iso: string | null | undefined, now: number): string {
+  return iso ? dur((now - new Date(iso).getTime()) / 1000) : "";
+}
+function time(iso: string | null): string {
+  if (!iso) return "";
+  const d = new Date(iso);
+  const today = d.toDateString() === new Date().toDateString();
+  return (today ? "" : d.toLocaleDateString([], { month: "short", day: "numeric" }) + ", ") +
+    d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+}
+function pageName(p: Presence): string {
+  const page = p.page || "";
+  const hash = page.split("#/")[1];
+  if (hash !== undefined) return SPA_PAGES[hash.split(/[/?]/)[0]] || "SMS workspace";
+  const title = (p.title || "").split(/\s[—|–-]\s/)[0].trim();
+  if (title) return title;
+  const file = page.split("/").pop()?.replace(/\.html.*$/, "") || "";
+  return file ? file.replace(/-/g, " ").replace(/^\w/, (c) => c.toUpperCase()) : "Portal";
+}
+function reason(e: unknown): string {
+  const text = e instanceof Error ? e.message : "";
+  try {
+    const d = JSON.parse(text.slice(text.indexOf("{"))).detail;
+    if (typeof d === "string") return d;
+  } catch { /* not JSON */ }
+  return "Something went wrong. Try again.";
+}
+const RESULT: Record<string, string> = {
+  SALE: "Sale", APPOINTMENT_SET: "Appointment", NOT_INTERESTED: "Not interested", VOICEMAIL: "Voicemail",
+  CALLBACK: "Call back", WRONG_NUMBER: "Wrong number", UNQUALIFIED: "Unqualified",
+};
+const resultLabel = (r: string | null) => (r ? RESULT[r] || r.replace(/_/g, " ").toLowerCase().replace(/^\w/, (c) => c.toUpperCase()) : "");
+
+function PeriodBar({ value, onChange }: { value: PeriodSel; onChange: (p: PeriodSel) => void }) {
+  return (
+    <div className="flex flex-wrap items-center gap-1.5">
+      {PERIODS.map(([k, label]) => (
+        <button key={k} onClick={() => onChange({ ...value, period: k })}
+          className={`rounded-lg px-2.5 py-1 text-xs font-semibold ${value.period === k ? "bg-accent text-white" : "border border-hairline bg-white text-ink hover:bg-black/5"}`}>
+          {label}
+        </button>
+      ))}
+      {value.period === "custom" && (
+        <span className="flex items-center gap-1 text-xs text-ink-muted">
+          <input type="date" value={value.from} max={value.to} onChange={(e) => onChange({ ...value, from: e.target.value })}
+            className="rounded-lg border border-hairline bg-white px-2 py-1 text-xs text-ink" />
+          to
+          <input type="date" value={value.to} min={value.from} onChange={(e) => onChange({ ...value, to: e.target.value })}
+            className="rounded-lg border border-hairline bg-white px-2 py-1 text-xs text-ink" />
+        </span>
+      )}
+    </div>
+  );
+}
+
+function StatusCell({ live, now }: { live: Live | null; now: number }) {
+  if (!live) return <span className="text-xs text-ink-faint">—</span>;
+  const c = live.call;
+  return (
+    <div className="min-w-0">
+      <span className={`inline-block rounded-full px-2 py-0.5 text-[0.7rem] font-bold ${TONE[live.state]}`}>
+        {live.label}{live.since ? ` · ${since(live.since, now)}` : ""}
+      </span>
+      <div className="mt-0.5 truncate text-xs text-ink-muted">
+        {c ? <>{c.kind_label} · {c.client || c.phone}</>
+          : live.state === "break" ? (live.reason || "No break reason")
+          : live.state === "finishing" ? <>Choosing the result{live.client ? ` for ${live.client}` : ""}</>
+          : live.state === "working" ? (live.client || "")
+          : live.state === "listening" ? `to ${live.listening_to}`
+          : live.state === "waiting" && live.dialer ? (live.line_open ? "Phone line open" : "Phone line not open")
+          : ""}
+      </div>
+    </div>
+  );
+}
+
+function PresenceCell({ p, now }: { p: Presence | null; now: number }) {
+  if (!p) return <span className="text-xs text-ink-faint">Never seen</span>;
+  if (!p.on_portal) return <span className="text-xs text-ink-faint">Not on the portal · {ago(p.seen_at, now)}</span>;
+  return (
+    <span className="text-xs text-ink">
+      <b className="font-semibold">{pageName(p)}</b>
+      <span className="text-ink-muted"> · {ago(p.seen_at, now)}{p.visible ? "" : " · tab in background"}</span>
+    </span>
+  );
+}
+
+/** Listen / Leave for one agent. Listen needs the agent's phone line open. */
+function ListenButton({ row, available }: { row: Row; available: boolean }) {
+  const st = useMonitor();
+  const key = `agent:${row.user_id}`;
+  const mine = st.monitor && st.monitor.agent_user_id === row.user_id ? st.monitor : null;
+  const live = row.live;
+  const canHear = !!live && (live.line_open || (live.state === "on_call" && live.call?.kind !== "manual"));
+  if (mine) {
+    return <button className={`${btnGhost} text-danger`} onClick={() => endMonitor()}>Stop listening</button>;
+  }
+  const why = !available ? "Calling is not set up"
+    : live?.call?.kind === "manual" ? "Calls dialed by hand can't be listened to"
+    : !canHear ? "No phone line open — nothing to listen to" : "";
+  return (
+    <span className="inline-flex flex-col items-end">
+      <button className={btnGhost} disabled={!!why || !!st.starting} title={why || "Hear this agent now, between calls and during them. Nobody hears you."}
+        onClick={() => startAgentMonitor(row.user_id)}>
+        {st.starting === key ? "Connecting…" : "🎧 Listen"}
+      </button>
+      {st.error && st.target === key && <span className="mt-0.5 max-w-[12rem] text-right text-[0.7rem] text-danger">{st.error}</span>}
+    </span>
+  );
+}
+
+function ListenBar() {
+  const st = useMonitor();
+  const m = st.monitor;
+  if (!m || !m.agent_user_id) return null;
+  const who = m.agent_name || "the agent";
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-accent/30 bg-accent/8 px-3 py-2 text-sm">
+      <span className="text-ink">
+        🎧 {m.status !== "LIVE" ? <>Connecting you to <b>{who}</b>…</>
+          : m.where === "call" ? <>Listening to <b>{who}</b> on a call{m.customer_phone ? ` with ${m.customer_phone}` : ""}</>
+          : <>Listening to <b>{who}</b> between calls — you'll follow them into their next call</>}
+        <span className="ml-1 text-xs text-ink-muted">Nobody hears you.</span>
+        {m.simulated && <span className="ml-1 text-xs text-pending">(simulated, no audio)</span>}
+      </span>
+      <button className={`${btnGhost} text-danger`} onClick={() => endMonitor()}>Stop listening</button>
+    </div>
+  );
+}
+
+function ManualRecording({ id, status }: { id: string; status: string | null }) {
+  const [open, setOpen] = useState(false);
+  if (status === "pending") return <span className="text-xs text-ink-faint">Saving…</span>;
+  if (status === "failed") return <span className="text-xs text-danger">Not saved</span>;
+  if (status !== "stored") return <span className="text-xs text-ink-faint">—</span>;
+  const src = `/api/v1/voice/manual/calls/${id}/recording?token=${encodeURIComponent(getAccessToken() || "")}`;
+  return open
+    ? <audio controls autoPlay src={src} className="h-8 w-56 max-w-full" />
+    : <button className={btnGhost} onClick={() => setOpen(true)}>▶ Recording</button>;
+}
+
+function Tile({ label, value, sub }: { label: string; value: string | number; sub?: string }) {
+  return (
+    <div className="rounded-xl bg-black/5 px-3 py-2">
+      <div className="text-[0.65rem] font-bold uppercase tracking-wide text-ink-faint">{label}</div>
+      <div className="text-lg font-extrabold text-ink">{value}</div>
+      {sub && <div className="text-[0.7rem] text-ink-muted">{sub}</div>}
+    </div>
+  );
+}
+
+function AgentDrawer({ userId, qs, periodLabel, onClose, now }: {
+  userId: string | null; qs: string; periodLabel: string; onClose: () => void; now: number;
+}) {
+  const [d, setD] = useState<Detail | null>(null);
+  const [err, setErr] = useState("");
+  const load = useCallback(() => {
+    if (!userId) return;
+    api<Detail>(`/agents-admin/agents/${userId}?${qs}`)
+      .then((r) => { setD(r); setErr(""); })
+      .catch((e) => setErr(reason(e)));
+  }, [userId, qs]);
+  useEffect(() => {
+    setD(null);
+    load();
+    const iv = window.setInterval(load, 10000);
+    return () => window.clearInterval(iv);
+  }, [load]);
+  const a = d?.agent;
+  const s = a?.stats;
+  return (
+    <Drawer open={!!userId} icon="🎧" onClose={onClose}
+      title={a ? a.name : "Agent"}
+      sub={a ? <>{a.role_label}{a.legacy ? " (legacy)" : ""} · {periodLabel}</> : periodLabel}
+      footer={<button className={btnGhost} onClick={onClose}>Close</button>}>
+      {err && <div role="alert" className="rounded-lg border border-danger/30 bg-danger/10 px-3 py-2 text-xs font-semibold text-danger">{err}</div>}
+      {!a || !s ? <p className="py-8 text-center text-sm text-ink-muted">{err ? "" : "Loading…"}</p> : (
+        <>
+          <div className="flex items-start justify-between gap-2">
+            <div className="space-y-1">
+              <StatusCell live={a.live} now={now} />
+              <PresenceCell p={a.presence} now={now} />
+            </div>
+            <ListenButton row={a} available={d.listen_available} />
+          </div>
+          <div className="grid grid-cols-3 gap-2">
+            <Tile label="Calls" value={s.calls} sub={`${s.dialer_calls} dialer · ${s.manual_calls} by hand`} />
+            <Tile label="Talked" value={s.talked} sub={dur(s.talk_seconds)} />
+            <Tile label="Sales" value={s.deals} sub={`${s.marked_sale} marked Sale`} />
+            <Tile label="Appointments" value={s.appointments} />
+            <Tile label="Breaks" value={dur(s.break_seconds)} sub={`${s.breaks} break${s.breaks === 1 ? "" : "s"}`} />
+            <Tile label="Finishing leads" value={dur(s.finishing_seconds)} sub={`${s.leads_worked} leads taken`} />
+          </div>
+
+          <section>
+            <h3 className="mb-1 text-sm font-bold text-ink">Calls</h3>
+            {!d.calls.length ? <p className="text-xs text-ink-muted">No calls in this period.</p> : (
+              <ul className="divide-y divide-hairline-soft">
+                {d.calls.map((c) => (
+                  <li key={c.source + c.id} className="py-2">
+                    <div className="flex items-baseline justify-between gap-2">
+                      <span className="truncate text-sm font-semibold text-ink">{c.client || c.phone}</span>
+                      <span className="flex-shrink-0 text-xs text-ink-muted">{time(c.at)}</span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-x-2 text-xs text-ink-muted">
+                      <span>{c.kind_label}</span>
+                      {c.client && <span>{c.phone}</span>}
+                      {c.live ? <span className="font-semibold text-success">Live now</span>
+                        : c.talk_seconds != null ? <span>Talked {dur(c.talk_seconds)}</span>
+                        : <span>{c.status.replace(/_/g, " ").toLowerCase()}</span>}
+                      {c.result && <span className="font-semibold text-ink">{resultLabel(c.result)}</span>}
+                    </div>
+                    {!c.live && (c.recording || c.talk_seconds) ? (
+                      <div className="mt-1">
+                        {c.source === "dialer"
+                          ? <RecordingPlayer attemptId={c.id} status={c.recording} />
+                          : <ManualRecording id={c.id} status={c.recording} />}
+                      </div>
+                    ) : null}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </section>
+
+          <section>
+            <h3 className="mb-1 text-sm font-bold text-ink">Breaks</h3>
+            {!d.breaks.length ? <p className="text-xs text-ink-muted">No breaks in this period.</p> : (
+              <ul className="divide-y divide-hairline-soft">
+                {d.breaks.map((b) => (
+                  <li key={b.started_at} className="flex items-baseline justify-between gap-2 py-1.5 text-xs">
+                    <span className="font-semibold text-ink">{b.reason}</span>
+                    <span className="text-ink-muted">
+                      {time(b.started_at)} – {b.ended_at ? time(b.ended_at) : "now"} · <b className="text-ink">{dur(b.ended_at ? b.seconds : (now - new Date(b.started_at).getTime()) / 1000)}</b>
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </section>
+        </>
+      )}
+    </Drawer>
+  );
+}
+
+const ORDER: Live["state"][] = ["on_call", "dialing", "finishing", "working", "listening", "waiting", "break", "offline"];
+
+export default function Agents() {
+  const [period, setPeriod] = useState<PeriodSel>({ period: "today", from: isoDay(), to: isoDay() });
+  const [list, setList] = useState<List | null>(null);
+  const [err, setErr] = useState("");
+  const [q, setQ] = useState("");
+  const [open, setOpen] = useState<string | null>(null);
+  const [now, setNow] = useState(Date.now());
+  const qs = period.period === "custom" ? `period=custom&from=${period.from}&to=${period.to}` : `period=${period.period}`;
+  const periodLabel = period.period === "custom"
+    ? (period.from === period.to ? period.from : `${period.from} – ${period.to}`)
+    : PERIODS.find(([k]) => k === period.period)?.[1] || "Today";
+
+  const load = useCallback(() => {
+    api<List>(`/agents-admin/agents?${qs}`)
+      .then((r) => { setList(r); setErr(""); })
+      .catch(() => setErr("Couldn't load agents. Trying again soon."));
+  }, [qs]);
+  useEffect(() => {
+    load();
+    const iv = window.setInterval(load, 5000);
+    const s = getSocket();
+    const nudge = () => load();
+    const evts = ["voice:dialer_updated", "sms:queue_updated"];
+    evts.forEach((e) => s.on(e, nudge));
+    s.on("voice:monitor", nudgeMonitor);
+    return () => {
+      window.clearInterval(iv);
+      evts.forEach((e) => s.off(e, nudge));
+      s.off("voice:monitor", nudgeMonitor);
+    };
+  }, [load]);
+  useEffect(() => {
+    const t = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(t);
+  }, []);
+  // Listening has its controls on this page only — leaving the page leaves the agent.
+  useEffect(() => () => { endMonitor(); }, []);
+
+  const rows = useMemo(() => {
+    const term = q.trim().toLowerCase();
+    return (list?.agents || [])
+      .filter((r) => !term || r.name.toLowerCase().includes(term) || r.email.toLowerCase().includes(term))
+      .sort((a, b) => ORDER.indexOf(a.live?.state || "offline") - ORDER.indexOf(b.live?.state || "offline"));
+  }, [list, q]);
+  const counts = useMemo(() => {
+    const c: Partial<Record<Live["state"], number>> = {};
+    (list?.agents || []).forEach((r) => { const k = r.live?.state || "offline"; c[k] = (c[k] || 0) + 1; });
+    return c;
+  }, [list]);
+
+  return (
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-end justify-between gap-3">
+        <div>
+          <h1 className="text-xl font-extrabold text-ink">Agents</h1>
+          <p className="text-xs text-ink-muted">
+            What everyone is doing right now, and their numbers for {periodLabel.toLowerCase()} (Eastern days). Click a person for their calls and breaks.
+          </p>
+        </div>
+        <PeriodBar value={period} onChange={setPeriod} />
+      </div>
+
+      <ListenBar />
+      {err && <div role="alert" className="rounded-lg border border-danger/30 bg-danger/10 px-3 py-2 text-xs font-semibold text-danger">{err}</div>}
+
+      <section className="glass rounded-2xl p-4">
+        <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap gap-1.5 text-xs">
+            {ORDER.filter((k) => counts[k]).map((k) => (
+              <span key={k} className={`rounded-full px-2 py-0.5 font-semibold ${TONE[k]}`}>
+                {counts[k]} {{ on_call: "on a call", dialing: "dialing", finishing: "finishing a lead", working: "on a pool lead",
+                  listening: "listening in", waiting: "waiting", break: "on break", offline: "offline" }[k]}
+              </span>
+            ))}
+          </div>
+          <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search name or email"
+            className="w-56 rounded-lg border border-hairline bg-white px-2.5 py-1.5 text-xs text-ink" />
+        </div>
+        {!list ? <p className="py-8 text-center text-sm text-ink-muted">{err ? "" : "Loading…"}</p>
+          : !rows.length ? <p className="py-8 text-center text-sm text-ink-muted">Nobody to show.</p> : (
+          <div className="overflow-x-auto">
+            <table className="w-full min-w-[980px] text-left text-sm">
+              <thead>
+                <tr className="text-[0.7rem] font-bold uppercase tracking-wide text-ink-faint">
+                  <th className="py-2 pr-3">Person</th>
+                  <th className="py-2 pr-3">Right now</th>
+                  <th className="py-2 pr-3">Portal page</th>
+                  <th className="py-2 pr-3 text-right">Calls</th>
+                  <th className="py-2 pr-3 text-right">Talked</th>
+                  <th className="py-2 pr-3 text-right">Talk time</th>
+                  <th className="py-2 pr-3 text-right">Sales</th>
+                  <th className="py-2 pr-3 text-right">Appts</th>
+                  <th className="py-2 pr-3 text-right">Breaks</th>
+                  <th className="py-2 pr-3 text-right">Leads</th>
+                  <th className="py-2 text-right">Listen</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-hairline-soft">
+                {rows.map((r) => (
+                  <tr key={r.user_id} className="cursor-pointer align-top hover:bg-black/[0.03]" onClick={() => setOpen(r.user_id)}>
+                    <td className="py-2 pr-3">
+                      <div className="font-semibold text-ink">{r.name}</div>
+                      <div className="text-xs text-ink-muted">{r.role_label}{r.legacy ? " (legacy)" : ""}</div>
+                    </td>
+                    <td className="max-w-[16rem] py-2 pr-3"><StatusCell live={r.live} now={now} /></td>
+                    <td className="max-w-[14rem] py-2 pr-3"><PresenceCell p={r.presence} now={now} /></td>
+                    <td className="py-2 pr-3 text-right tabular-nums">{r.stats.calls}</td>
+                    <td className="py-2 pr-3 text-right tabular-nums">{r.stats.talked}</td>
+                    <td className="py-2 pr-3 text-right tabular-nums">{dur(r.stats.talk_seconds)}</td>
+                    <td className="py-2 pr-3 text-right tabular-nums" title={`${r.stats.deals} logged · ${r.stats.marked_sale} calls marked Sale`}>
+                      {r.stats.deals}{r.stats.marked_sale !== r.stats.deals ? <span className="text-xs text-ink-muted"> / {r.stats.marked_sale}</span> : null}
+                    </td>
+                    <td className="py-2 pr-3 text-right tabular-nums">{r.stats.appointments}</td>
+                    <td className="py-2 pr-3 text-right tabular-nums">{r.stats.break_seconds ? dur(r.stats.break_seconds) : "—"}</td>
+                    <td className="py-2 pr-3 text-right tabular-nums">{r.stats.leads_worked}</td>
+                    <td className="py-2 text-right" onClick={(e) => e.stopPropagation()}>
+                      <ListenButton row={r} available={list.listen_available} />
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            <p className="mt-2 text-[0.7rem] text-ink-faint">
+              Sales = sales logged (households) / calls marked Sale. Listening needs the agent's phone line open (Dialer mode in Lead Manager); you follow them from call to call.
+            </p>
+          </div>
+        )}
+      </section>
+
+      <AgentDrawer userId={open} qs={qs} periodLabel={periodLabel} onClose={() => setOpen(null)} now={now} />
+    </div>
+  );
+}

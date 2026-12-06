@@ -468,7 +468,9 @@ export type MonitorMode = "listen" | "whisper";
 export type Monitor = {
   id: string;
   user_id: string;
-  attempt_id: string;
+  attempt_id: string | null;      // null = an agent session between the agent's calls
+  agent_user_id?: string | null;  // set = follows this agent (Agents page)
+  where?: "call" | "line";        // agent sessions: hearing a call, or the agent's own line
   mode: MonitorMode;
   status: string; // RINGING | LIVE | ENDED
   agent_name: string | null;
@@ -534,17 +536,28 @@ export function nudgeMonitor() {
   if (vState.monitor) pollMonitor();
 }
 
-export async function startMonitor(attemptId: string): Promise<void> {
+export function startMonitor(attemptId: string): Promise<void> {
+  return startSession(attemptId, "/voice/dialer/monitor", { attempt_id: attemptId });
+}
+
+/** Agents page: listen to one agent from now on — their own room between calls,
+ *  each call's room during one (the server moves this same leg; monitor.py).
+ *  The target key is `agent:<user id>`. */
+export function startAgentMonitor(userId: string): Promise<void> {
+  return startSession(`agent:${userId}`, `/agents-admin/agents/${userId}/listen`, null);
+}
+
+async function startSession(key: string, path: string, body: Record<string, string> | null): Promise<void> {
   if (vState.starting) return;
   if (vState.monitor) await endMonitor();
-  setMon({ starting: attemptId, target: attemptId, error: null });
+  setMon({ starting: key, target: key, error: null });
   try {
     const simulate = (await api<{ simulate: boolean }>("/voice/manual/config")).simulate;
     let monitor: Monitor | null = null;
     const ask = async () => {
-      monitor = await api<Monitor>("/voice/dialer/monitor", {
+      monitor = await api<Monitor>(path, {
         method: "POST",
-        body: JSON.stringify({ attempt_id: attemptId }),
+        ...(body ? { body: JSON.stringify(body) } : {}),
       });
       setMon({ monitor });
       return monitor;

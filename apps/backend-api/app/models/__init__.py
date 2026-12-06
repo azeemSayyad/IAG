@@ -31,6 +31,7 @@ from app.models.applicant_message import ApplicantMessage
 from app.models.direct_message import DirectMessage, DmGroup, DmGroupMember
 from app.models.training import TrainingStep
 from app.models.meeting import Meeting
+from app.models.presence import UserPresence
 from app.models.cold_dialer import ColdDialerSettings, ColdLead, ColdList
 from app.models.hs_auth import HsAuthBatch, HsAuthRequest, HsAuthRun, HsAutoHeartbeat, HsCampaignText, HsTextCampaign
 from app.models.notification import Notification
@@ -89,6 +90,7 @@ __all__ = [
     "DmGroupMember",
     "TrainingStep",
     "Meeting",
+    "UserPresence",
     "Notification",
     "ApiKey",
     "SmsLead",

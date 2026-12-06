@@ -468,7 +468,12 @@ class VoiceMonitor(Base):
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     tenant_id = Column(UUID(as_uuid=True), ForeignKey("tenants.id"), nullable=False)
     user_id = Column(UUID(as_uuid=True), ForeignKey("users.id"), nullable=False)     # the manager
-    attempt_id = Column(UUID(as_uuid=True), ForeignKey("voice_call_attempts.id", ondelete="CASCADE"), nullable=False)
+    # The call being heard. NULL only while an agent session sits in the agent's own room.
+    attempt_id = Column(UUID(as_uuid=True), ForeignKey("voice_call_attempts.id", ondelete="CASCADE"), nullable=True)
+    # Agents page (migration 087): set = the session follows ONE AGENT — their own room
+    # between calls, each call's room during one (monitor.start_agent).
+    agent_user_id = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=True)
+    room = Column(String(80), nullable=True)                       # the room the listener is in now
     mode = Column(String(10), nullable=False, default="listen")   # listen | whisper
     leg_uuid = Column(String(64), nullable=True)                   # the manager's browser leg
     # RINGING -> LIVE -> ENDED

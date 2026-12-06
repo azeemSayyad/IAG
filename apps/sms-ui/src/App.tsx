@@ -11,11 +11,13 @@ import Contacts from "./pages/Contacts";
 import Training from "./pages/Training";
 import Meetings from "./pages/Meetings";
 import HealthSherpa from "./pages/HealthSherpa";
+import Agents from "./pages/Agents";
 import {
   isAdmin,
   isAdminClass,
   isOwner,
   canSeePowerDialer,
+  canSeeAgents,
   canSeeQueue,
   canSeeManager,
   canSeeMonitoring,
@@ -79,6 +81,11 @@ export default function App() {
         <Route
           path="/cold"
           element={canSeePowerDialer() ? <ColdCalling /> : <Navigate to={home} replace />}
+        />
+        {/* Agents (live status, their day, listen in): super_admin + dev. */}
+        <Route
+          path="/agents"
+          element={canSeeAgents() ? <Agents /> : <Navigate to={home} replace />}
         />
         {/* SMS Monitoring: dev only. */}
         <Route
