@@ -294,7 +294,7 @@ def test_rule5_answer_goes_straight_to_a_free_agent(env):
     env.upload(1)
     env.engine.tick(env.db, env.tenant)
     att = _cold_atts(env)[0]
-    script, events = env.calls.on_answer(env.db, att, att.call_uuid)
+    script, events = env.calls.on_answer(env.db, att, att.call_uuid, waited=True)
     assert att.status == "CONNECTED" and str(att.agent_user_id) == str(amy.id)
     assert any(e["event"] == "voice:connected" for e in events)
     lead = _lead(env, att)
@@ -309,13 +309,13 @@ def test_rules_6_8_9_queue_of_two_then_full(env):
     atts = _cold_atts(env, ("DIALING",))
     assert len(atts) == 4
     # 1st answer: nobody free -> hold message at once (rule 6); 1 waiting -> only 1 may still ring (rule 10)
-    script, _ = env.calls.on_answer(env.db, atts[0], atts[0].call_uuid)
+    script, _ = env.calls.on_answer(env.db, atts[0], atts[0].call_uuid, waited=True)
     assert atts[0].status == "HOLDING" and "insurance alliance group" in script[0]["text"].lower()
     assert "press 9" in script[0]["text"].lower()
     assert len(_cold_atts(env, ("DIALING", "RINGING"))) == 1
     ringing = _cold_atts(env, ("DIALING", "RINGING"))[0]
     # 2nd answer: 2 waiting -> every other ringing line hung up (rule 9), no new dials (rule 8)
-    env.calls.on_answer(env.db, ringing, ringing.call_uuid)
+    env.calls.on_answer(env.db, ringing, ringing.call_uuid, waited=True)
     assert ringing.status == "HOLDING"
     n = len(env.dialed)
     env.engine.tick(env.db, env.tenant)
@@ -340,7 +340,7 @@ def test_third_answer_in_a_race_is_never_queued(env):
     for x in (a, b):                 # two answered at the same instant: both waiting
         x.status, x.answered_at = "HOLDING", env.clock["now"]
     env.db.commit()
-    script, _ = env.calls.on_answer(env.db, c, c.call_uuid)   # the third got through before the hang-up
+    script, _ = env.calls.on_answer(env.db, c, c.call_uuid, waited=True)   # the third got through before the hang-up
     assert c.status == "ABANDONED"
     assert "call you back" in script[0]["text"].lower() and "press 9" in script[0]["text"].lower()
     assert _lead(env, c).status == "CALLBACK"
@@ -352,7 +352,7 @@ def test_waiting_caller_hangs_up_is_abandoned_and_called_back_first(env):
     env.upload(2)
     env.engine.tick(env.db, env.tenant)
     att = _cold_atts(env)[0]
-    env.calls.on_answer(env.db, att, att.call_uuid)
+    env.calls.on_answer(env.db, att, att.call_uuid, waited=True)
     _ev(env, att, "completed")
     assert att.status == "ABANDONED"
     assert _lead(env, att).status == "CALLBACK"
@@ -368,7 +368,7 @@ def test_press_9_while_waiting_opts_out(env):
     env.upload(1)
     env.engine.tick(env.db, env.tenant)
     att = _cold_atts(env)[0]
-    env.calls.on_answer(env.db, att, att.call_uuid)
+    env.calls.on_answer(env.db, att, att.call_uuid, waited=True)
     script, _ = env.calls.on_hold_input(env.db, att, "9")
     assert "removed" in script[0]["text"].lower()
     assert _lead(env, att).status == "DNC"
@@ -385,7 +385,7 @@ def test_waiting_caller_gets_the_next_free_agent(env):
     env.upload(1)
     env.engine.tick(env.db, env.tenant)
     att = _cold_atts(env)[0]
-    env.calls.on_answer(env.db, att, att.call_uuid)
+    env.calls.on_answer(env.db, att, att.call_uuid, waited=True)
     a.status = "AVAILABLE"
     env.db.commit()
     inbound.serve_holding(env.db, env.tenant, vs.get_settings(env.db, env.tenant))
@@ -401,7 +401,7 @@ def test_agent_marks_voicemail_goes_back_to_the_plan(env):
     env.upload(1)
     env.engine.tick(env.db, env.tenant)
     att = _cold_atts(env)[0]
-    env.calls.on_answer(env.db, att, att.call_uuid)
+    env.calls.on_answer(env.db, att, att.call_uuid, waited=True)
     qs.disposition(env.db, env.tenant, str(amy.id), str(att.sms_lead_id), "VOICEMAIL")
     lead = _lead(env, att)
     assert lead.status == "READY" and lead.set_dials == 1
@@ -440,7 +440,7 @@ def _hold_one(env, n=1):
     env.upload(n)
     env.engine.tick(env.db, env.tenant)
     att = _cold_atts(env)[0]
-    env.calls.on_answer(env.db, att, att.call_uuid)
+    env.calls.on_answer(env.db, att, att.call_uuid, waited=True)
     assert att.status == "HOLDING"
     return att
 
@@ -580,7 +580,7 @@ def test_auto_dialer_agents_never_get_cold_calls(env):
     env.settings.lines_per_agent = 1.0
     env.engine.tick(env.db, env.tenant)
     att = _cold_atts(env)[0]
-    env.calls.on_answer(env.db, att, att.call_uuid)
+    env.calls.on_answer(env.db, att, att.call_uuid, waited=True)
     assert att.status == "HOLDING"                # the free Auto dialer agent is NOT used
 
 
@@ -623,7 +623,7 @@ def test_rule5_free_agent_wins_over_busy_one(env):
     env.upload(1)
     env.engine.tick(env.db, env.tenant)
     att = _cold_atts(env)[0]
-    script, _ = env.calls.on_answer(env.db, att, att.call_uuid)
+    script, _ = env.calls.on_answer(env.db, att, att.call_uuid, waited=True)
     assert att.status == "CONNECTED" and str(att.agent_user_id) == str(free.id)
     assert not any("busy helping" in (s.get("text") or "").lower() for s in script)   # no hold message
 
@@ -653,9 +653,9 @@ def test_rule8_never_dials_with_two_waiting_whatever_the_staffing(env):
     env.upload(10)
     env.engine.tick(env.db, env.tenant)
     a = _cold_atts(env, ("DIALING",))[0]
-    env.calls.on_answer(env.db, a, a.call_uuid)
+    env.calls.on_answer(env.db, a, a.call_uuid, waited=True)
     b = _cold_atts(env, ("DIALING", "RINGING"))[0]                # the one line left ringing (rule 10)
-    env.calls.on_answer(env.db, b, b.call_uuid)
+    env.calls.on_answer(env.db, b, b.call_uuid, waited=True)
     assert a.status == b.status == "HOLDING"
     n = len(env.dialed)
     for _ in range(5):                                             # tick after tick: still nothing
@@ -695,7 +695,7 @@ def test_rule10_one_waiting_means_one_line(env):
     env.engine.tick(env.db, env.tenant)
     assert len(_cold_atts(env, ("DIALING",))) == 5                 # 5 lines while nobody waits
     first = _cold_atts(env, ("DIALING",))[0]
-    env.calls.on_answer(env.db, first, first.call_uuid)            # 1 waiting
+    env.calls.on_answer(env.db, first, first.call_uuid, waited=True)            # 1 waiting
     assert len(_cold_atts(env, ("DIALING", "RINGING"))) == 1       # 5 -> 1 at once
     for _ in range(3):
         env.clock["now"] += timedelta(seconds=5)
@@ -765,7 +765,7 @@ def test_both_agent_takes_yes_and_cold_calls(env):
     env.upload(1)
     env.engine.tick(env.db, env.tenant)
     att = _cold_atts(env)[0]
-    env.calls.on_answer(env.db, att, att.call_uuid)
+    env.calls.on_answer(env.db, att, att.call_uuid, waited=True)
     assert att.status == "CONNECTED" and str(att.agent_user_id) == str(bo.id)
 
 
@@ -777,7 +777,7 @@ def test_cold_answer_goes_to_cold_only_agent_before_a_both_agent(env):
     env.upload(1)
     env.engine.tick(env.db, env.tenant)
     att = _cold_atts(env)[0]
-    env.calls.on_answer(env.db, att, att.call_uuid)
+    env.calls.on_answer(env.db, att, att.call_uuid, waited=True)
     assert str(att.agent_user_id) == str(cora.id)
 
 
@@ -1167,7 +1167,7 @@ def test_an_answer_goes_only_to_the_lists_agents(env):
     _upload_for(env, [med], n=1)
     env.engine.tick(env.db, env.tenant)
     att = _cold_atts(env, ("DIALING",))[0]
-    env.calls.on_answer(env.db, att, att.call_uuid)
+    env.calls.on_answer(env.db, att, att.call_uuid, waited=True)
     assert str(att.agent_user_id) == str(med.id)
 
 
@@ -1202,7 +1202,7 @@ def _answered(env, *, free=True):
     env.upload(1)
     env.engine.tick(env.db, env.tenant)
     att = _cold_atts(env)[0]
-    env.calls.on_answer(env.db, att, att.call_uuid)
+    env.calls.on_answer(env.db, att, att.call_uuid, waited=True)
     return att
 
 
@@ -1226,6 +1226,7 @@ def test_voicemail_verdict_while_card_hidden_still_drops(env):
 def test_voicemail_verdict_on_hold_keeps_them_waiting(env):
     att = _answered(env, free=False)
     assert att.status == "HOLDING"
+    env.clock["now"] += timedelta(seconds=5)          # past the 4 s drop window
     _ev(env, att, "machine")
     assert att.status == "HOLDING" and att.call_uuid not in env.hangups
     _ev(env, att, "completed")                        # it hung up by itself: a machine after all
@@ -1298,3 +1299,101 @@ def test_list_says_when_nobody_is_due_until_tomorrow(env):
     row = lists.list_dict(env.db, env.db.get(lists.ColdList, out["id"]))
     assert row["later"] == 1 and row["due_now"] == 1   # one waits for tomorrow, the other is still due
     assert row["next_due_at"].startswith("2026-11-24")
+
+
+def test_stuck_connecting_callers_are_closed_so_dialing_goes_on(env):
+    """Two callers stuck "connecting" (server restart mid hand-off) used to stop all
+    dialing for good: they counted as the 2-person queue forever."""
+    from app.models.sms import VoiceCallAttempt
+
+    env.agent("Amy")
+    env.upload(3)
+    old = env.clock["now"] - timedelta(minutes=20)
+    for p in ("+13055559001", "+13055559002"):
+        env.db.add(VoiceCallAttempt(tenant_id=env.tenant, phone_number=p, direction="inbound", status="BRIDGING",
+                                    call_uuid="leg-" + p, created_at=old, answered_at=old))
+    env.db.flush()
+    env.engine.tick(env.db, env.tenant)
+    assert len(env.dialed) > 0
+    assert env.db.query(VoiceCallAttempt).filter(VoiceCallAttempt.tenant_id == env.tenant,
+                                                 VoiceCallAttempt.status == "BRIDGING").count() == 0
+
+
+
+# ---- Stan, 2026-12-06: wait up to 2 s on pickup for the voicemail detector -----------------
+
+def _picked_up(env, free=True):
+    env.agent("Amy", status="AVAILABLE" if free else "ON_CALL")
+    env.settings.lines_per_agent = 1.0
+    env.upload(1)
+    env.engine.tick(env.db, env.tenant)
+    att = _cold_atts(env)[0]
+    script, _ = env.calls.on_answer(env.db, att, att.call_uuid)
+    return att, script
+
+
+def test_pickup_waits_in_silence_for_the_detector(env):
+    att, script = _picked_up(env)
+    assert [s["action"] for s in script] == ["pause", "redirect"] and script[0]["length"] == 2
+    assert "w=1" in script[1]["url"]
+    assert att.status not in ("CONNECTED", "HOLDING") and att.amd == "waiting" and env.transfers == []
+
+
+def test_voicemail_in_the_wait_never_reaches_an_agent(env):
+    att, _ = _picked_up(env)
+    env.clock["now"] += timedelta(seconds=1)
+    _ev(env, att, "machine")
+    assert att.status == "MACHINE" and att.call_uuid in env.hangups and att.agent_user_id is None
+    assert env.transfers == [] and _lead(env, att).status == "READY"
+    script, _ = env.calls.on_answer(env.db, att, att.call_uuid, waited=True)   # the late redirect
+    assert script == [{"action": "talk", "text": "Goodbye."}]
+
+
+def test_a_person_is_put_through_at_once_and_the_card_shows(env):
+    from app.voice_dialer import service as vs
+
+    att, _ = _picked_up(env)
+    _ev(env, att, "human")
+    assert att.status == "CONNECTED" and att.call_uuid in env.transfers   # moved to the agent by transfer
+    assert vs.card_wait(att, env.clock["now"]) == 0
+    script, _ = env.calls.on_answer(env.db, att, att.call_uuid, waited=True)  # the timer, too late
+    assert att.status == "CONNECTED" and script and script[0]["action"] != "pause"
+
+
+def test_no_verdict_in_2s_puts_them_through_card_hidden_till_4s(env):
+    from app.voice_dialer import service as vs
+
+    att, _ = _picked_up(env)
+    env.clock["now"] += timedelta(seconds=2)
+    env.calls.on_answer(env.db, att, att.call_uuid, waited=True)
+    assert att.status == "CONNECTED" and att.amd is None
+    assert 1.9 <= vs.card_wait(att, env.clock["now"]) <= 2.0       # until 4 s after pickup
+    env.clock["now"] += timedelta(seconds=1.5)                       # 3.5 s: still dropped
+    _ev(env, att, "machine")
+    assert att.status == "MACHINE" and att.call_uuid in env.hangups
+
+
+def test_voicemail_after_4s_stays_with_the_agent(env):
+    att, _ = _picked_up(env)
+    env.clock["now"] += timedelta(seconds=2)
+    env.calls.on_answer(env.db, att, att.call_uuid, waited=True)
+    env.clock["now"] += timedelta(seconds=2.5)                       # 4.5 s after pickup
+    _ev(env, att, "machine")
+    assert att.status == "CONNECTED" and att.call_uuid not in env.hangups
+
+
+def test_voicemail_on_hold_inside_4s_is_hung_up(env):
+    att, _ = _picked_up(env, free=False)
+    env.clock["now"] += timedelta(seconds=2)
+    env.calls.on_answer(env.db, att, att.call_uuid, waited=True)
+    assert att.status == "HOLDING"
+    env.clock["now"] += timedelta(seconds=1)
+    _ev(env, att, "machine")
+    assert att.status == "MACHINE" and att.call_uuid in env.hangups
+
+
+def test_pause_becomes_texml():
+    from app.voice_dialer import telnyx
+
+    xml = telnyx.to_texml([{"action": "pause", "length": 2}, {"action": "redirect", "url": "https://x.test/a?w=1"}])
+    assert '<Pause length="2"/>' in xml and "<Redirect" in xml

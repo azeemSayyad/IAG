@@ -342,6 +342,8 @@ class VoiceCallAttempt(Base):
     created_at = Column(DateTime(timezone=True), nullable=False, default=_now)
     answered_at = Column(DateTime(timezone=True), nullable=True)
     human_at = Column(DateTime(timezone=True), nullable=True)
+    # Voicemail detector (Power Dialer, migration 088): waiting | human | machine | NULL.
+    amd = Column(String(10), nullable=True)
     connected_at = Column(DateTime(timezone=True), nullable=True)
     ended_at = Column(DateTime(timezone=True), nullable=True)
     duration_seconds = Column(Integer, nullable=True)

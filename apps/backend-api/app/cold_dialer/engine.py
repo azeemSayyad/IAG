@@ -44,6 +44,10 @@ WAITING = ("HOLDING", "BRIDGING")
 ABANDONED = ("ABANDONED", "AUTOMATION")   # a person answered and never reached an agent
 LOST_EVENT_SECONDS = 60
 ANSWER_STUCK_SECONDS = 30
+# A held caller is "connecting" (BRIDGING) for a moment only. Still so after this long =
+# stuck (e.g. the server restarted mid hand-off): it counts as waiting, and two of them
+# stopped ALL dialing for good (rule 8). Closed by housekeeping.
+BRIDGING_STUCK_SECONDS = 15 * 60
 CANDIDATES = 200
 STATS_DAYS = 30
 ET = ZoneInfo("America/New_York")      # "today" for number caps and the DNC check
@@ -806,6 +810,24 @@ def _housekeeping(db: Session, tenant_id: str, s: ColdDialerSettings) -> list[di
         .all()
     ):
         events += calls.hold_timed_out(db, att, transfer=True)
+    # Stuck "connecting" (any dialer's caller: every one of them holds cold dialing back).
+    for att in (
+        db.query(VoiceCallAttempt)
+        .filter(
+            VoiceCallAttempt.tenant_id == tenant_id,
+            VoiceCallAttempt.status == "BRIDGING",
+            func.coalesce(VoiceCallAttempt.answered_at, VoiceCallAttempt.created_at)
+            < now - timedelta(seconds=BRIDGING_STUCK_SECONDS),
+        )
+        .all()
+    ):
+        hangups.append(att.call_uuid)
+        att.status = "MISSED" if att.direction == "inbound" else "ABANDONED"
+        att.error = "stuck connecting to an agent — closed"
+        att.ended_at = now
+        if att.cold_lead_id:
+            calls.want_callback(db.get(ColdLead, att.cold_lead_id), att, now)
+        events.append(calls._changed(tenant_id, "stuck"))
     db.commit()
     for leg in hangups:
         if leg:

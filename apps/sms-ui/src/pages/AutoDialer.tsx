@@ -1029,20 +1029,44 @@ export default function AutoDialer() {
   // Listening in has no controls off this page — leaving it leaves the call.
   useEffect(() => () => { endMonitor(); }, []);
 
-  // First page (or every loaded row, on refresh) — keeps statuses fresh without
-  // throwing away what the manager already scrolled through.
+  // The auto-refresh reads ONLY the newest page and merges it (Stan, 2026-12-05: re-reading
+  // every loaded row was capped at 200 and new calls pushed the oldest off, so the list
+  // shrank under the reader and jumped to the top). Rows shown are updated in place and
+  // never dropped; new calls go on top only while the list is at the top, else they wait
+  // behind a "new calls" button so the place being read doesn't move.
+  const [newCalls, setNewCalls] = useState(0);
   const refreshCalls = useCallback(async (reset = false) => {
-    const n = reset ? CALLS_PAGE : Math.max(CALLS_PAGE, callsRef.current.length);
     try {
-      const r = await api<CallPage>(`/voice/dialer/calls?kind=${hist}&limit=${n}&${periodQs}`);
-      callsRef.current = r.items;
-      setCalls(r.items);
-      setHasMore(r.has_more);
+      const r = await api<CallPage>(`/voice/dialer/calls?kind=${hist}&limit=${CALLS_PAGE}&${periodQs}`);
       setCallCounts(r.counts);
+      if (reset || callsRef.current.length === 0) {
+        callsRef.current = r.items;
+        setCalls(r.items);
+        setHasMore(r.has_more);
+        setNewCalls(0);
+        return;
+      }
+      const latest = new Map(r.items.map((a) => [a.id, a]));
+      const merged = callsRef.current.map((a) => latest.get(a.id) || a);
+      const shown = new Set(merged.map((a) => a.id));
+      const fresh = r.items.filter((a) => !shown.has(a.id));
+      const atTop = (listRef.current?.scrollTop ?? 0) < 40;
+      if (fresh.length && atTop && fresh.length < CALLS_PAGE) {
+        callsRef.current = [...fresh, ...merged];
+        setNewCalls(0);
+      } else {
+        callsRef.current = merged;
+        setNewCalls(fresh.length);
+      }
+      setCalls(callsRef.current);
     } catch {
       /* transient */
     }
   }, [hist, periodQs]);
+  const showNewCalls = async () => {
+    await refreshCalls(true);
+    listRef.current?.scrollTo({ top: 0 });
+  };
 
   const loadMore = useCallback(async () => {
     const last = callsRef.current[callsRef.current.length - 1];
@@ -1612,6 +1636,12 @@ export default function AutoDialer() {
                 </button>
               ))}
             </div>
+            {newCalls > 0 && (
+              <button onClick={showNewCalls}
+                className="mb-2 w-full rounded-lg bg-accent/10 py-1.5 text-xs font-semibold text-accent hover:bg-accent/15">
+                ↑ {newCalls}{newCalls >= CALLS_PAGE ? "+" : ""} new call{newCalls === 1 ? "" : "s"} — show
+              </button>
+            )}
             {calls.length === 0 ? (
               <Empty>No calls here.</Empty>
             ) : (

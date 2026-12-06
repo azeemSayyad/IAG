@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { pauseOthers, useRecordingSrc } from "./RecordingPlayer";
 import { api } from "../lib/api";
 import { getAccessToken } from "../lib/auth";
 import { formatPhone } from "../lib/phone";
@@ -527,16 +528,15 @@ function CallsTab({ onRedial, live }: { onRedial: (phone: string) => void; live:
 /** Play a manual call's recording (manager-class). <audio> can't send
     headers, so the token rides in the URL — same as the dialer's player. */
 function ManualRecording({ id, status }: { id: string; status: "stored" | "pending" | "failed" | null }) {
-  const [open, setOpen] = useState(false);
-  const [failed, setFailed] = useState(false);
+  const url = () => `/api/v1/voice/manual/calls/${id}/recording?token=${encodeURIComponent(getAccessToken() || "")}`;
+  const player = useRecordingSrc(url);   // address fixed on open (see RecordingPlayer)
   if (status === "pending") return <span className="text-xs text-ink-faint">Saving…</span>;
   if (status === "failed") return <span className="text-xs text-danger">Not saved</span>;
   if (status !== "stored") return null;
-  const src = `/api/v1/voice/manual/calls/${id}/recording?token=${encodeURIComponent(getAccessToken() || "")}`;
-  if (!open) {
+  if (!player.src) {
     return (
       <button
-        onClick={() => setOpen(true)}
+        onClick={player.open}
         title="Play recording"
         className="grid h-8 w-8 place-items-center rounded-full bg-accent text-white hover:brightness-110"
       >
@@ -546,14 +546,14 @@ function ManualRecording({ id, status }: { id: string; status: "stored" | "pendi
       </button>
     );
   }
-  if (failed) {
+  if (player.failed) {
     return (
-      <a href={src} target="_blank" rel="noopener" className="text-xs font-semibold text-accent underline">
+      <a href={url()} target="_blank" rel="noopener" className="text-xs font-semibold text-accent underline">
         Open recording
       </a>
     );
   }
-  return <audio controls autoPlay src={src} onError={() => setFailed(true)} className="h-8 w-full" />;
+  return <audio controls autoPlay src={player.src} onError={player.onError} onPlay={pauseOthers} className="h-8 w-full" />;
 }
 
 function IconPhone({ className = "" }: { className?: string }) {

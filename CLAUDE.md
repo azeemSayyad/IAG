@@ -236,6 +236,15 @@ Manager on the Dialer when an admin put them on Power Dialer (or Both). Rules li
   held callers go only to them (`_claim_agent(allowed=)`, `engine.allowed_agents`). The agent must
   still be on Power Dialer or Both. `medicare_ok` (upload checkbox: permission to contact) keeps
   Medicare rows.
+- **Pickup waits up to 2 s for the voicemail detector** (Stan approved Azeem's plan 2026-12-06,
+  migration 088 `voice_call_attempts.amd` waiting|human|machine; production: verdict avg 3.2 s,
+  28% by 2 s / 59% by 3 s / 76% by 4 s): answer URL replies `<Pause>` + `<Redirect …&w=1>`
+  (`calls.on_answer`); "machine" in the wait = hung up, never reaches an agent; "human" = put
+  through at once by transfer (`_put_through`, row-locked against the timer); 2 s up = put through
+  anyway. Until `schedule.VOICEMAIL_DROP_SECONDS` (4) after pickup a "machine" still hangs up
+  (agent or hold); the card stays hidden till then unless the detector said human
+  (`service.card_wait`). Later the agent decides: one-tap **Voicemail** on the call dock
+  (`AgentLine.tsx`, = disposition VOICEMAIL). The Auto Dialer is unchanged (3 s from connect).
 - Agent marks Voicemail on a cold call → back into its plan (`requeue_voicemail`).
 - Tests: `tests/unit/test_cold_dialer.py` (local Postgres, rolled back). Simulator works
   (start the API with blank TELNYX_* vars).

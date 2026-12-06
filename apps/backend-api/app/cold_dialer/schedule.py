@@ -39,6 +39,15 @@ REDIAL_GAP_SECONDS = 3    # rule 3 "in a row": the next dial of the set right af
 ABANDON_LIMIT_PCT = 3.0   # rule 1
 ABANDON_WARN_PCT = 2.0    # auto-adjust starts easing off here
 HOLD_LIMIT_SECONDS = 300  # rule 7: 5 minutes on hold
+# Voicemails reaching agents (Stan approved Azeem's plan, 2026-12-06). Our detector
+# says "voicemail" ~3 s after pickup on average (28% by 2 s, 59% by 3 s, 76% by 4 s,
+# production, 1,019 calls). On pickup the call waits up to ANSWER_WAIT_SECONDS in
+# silence (2 s = the telemarketing rule's limit to reach an agent): "voicemail" ->
+# hung up, "person" -> put through at once; else put through at 2 s anyway. Until
+# VOICEMAIL_DROP_SECONDS after pickup a "voicemail" still hangs up (the agent's card
+# stays hidden till then); later the agent decides (one-tap Voicemail).
+ANSWER_WAIT_SECONDS = 2
+VOICEMAIL_DROP_SECONDS = 4
 NUMBER_DAYS = 2           # caller ID: one number for 2 days of attempts (6 dials), new one on day 3 (Stan, 2026-11-24)
 
 

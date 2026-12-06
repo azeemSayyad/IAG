@@ -318,6 +318,17 @@ def card_wait(att: VoiceCallAttempt | None, now: datetime | None = None) -> floa
     dialed wait (Auto dialer + Power Dialer); a client calling us is a person."""
     if att is None or att.direction == "inbound" or not att.connected_at or att.status != "CONNECTED":
         return 0.0
+    if getattr(att, "cold_lead_id", None):
+        # Power Dialer (2026-12-06): hidden while a "voicemail" verdict may still hang
+        # up (VOICEMAIL_DROP_SECONDS after pickup); shown at once when the detector
+        # already said "person".
+        from app.cold_dialer import schedule as cold_schedule
+
+        if getattr(att, "amd", None) == "human":
+            return 0.0
+        start = getattr(att, "answered_at", None) or att.connected_at
+        left = cold_schedule.VOICEMAIL_DROP_SECONDS - ((now or _now()) - start).total_seconds()
+        return round(max(0.0, left), 2)
     left = CARD_DELAY_SECONDS - ((now or _now()) - att.connected_at).total_seconds()
     return round(max(0.0, left), 2)
 
@@ -1512,6 +1523,8 @@ def on_call_event(db: Session, att: VoiceCallAttempt, payload: dict) -> list[dic
         # bridge will need, so it is warm when "human" lands.
         telnyx.warm()
         return []
+    if status in ("human", "machine"):
+        att.amd = status   # kept for the detector's numbers
     if status == "human":
         if att.status in ("CONNECTED", "COMPLETED"):
             att.human_at = att.human_at or now  # confirms the early bridge

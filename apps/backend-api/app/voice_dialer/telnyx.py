@@ -433,6 +433,10 @@ def to_texml(script: list[dict]) -> str:
             flush()
             out.append(_dial(item, record))
             record = None
+        elif action == "pause":
+            # Silence (the Power Dialer's 2 s wait for the voicemail detector).
+            flush()
+            out.append(f"<Pause{_attrs(length=max(1, int(item.get('length') or 1)))}/>")
         elif action == "redirect":
             # Ask our answer URL again (a listener following an agent, monitor.py).
             flush()

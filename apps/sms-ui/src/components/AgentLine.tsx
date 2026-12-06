@@ -356,6 +356,24 @@ export default function AgentLine() {
     }
   }
 
+  // One tap for a voicemail the detector let through (Stan, 2026-12-06): marking the
+  // result ends the call, puts the person back in their dialing plan and frees the
+  // agent for the next call — no result screen.
+  async function markVoicemail() {
+    if (!live) return;
+    agentHungUp.current = live.call.id;
+    setBusy(true);
+    try {
+      await api(`/sms/queue/disposition/${live.id}`, {
+        method: "POST",
+        body: JSON.stringify({ disposition: "VOICEMAIL" }),
+      });
+      await refresh();
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function toggleMute() {
     const next = !muted;
     await setMuted(next);
@@ -390,6 +408,16 @@ export default function AgentLine() {
                 }
               >
                 {muted ? "🔇 Muted — client can't hear you" : "Mute"}
+              </button>
+            )}
+            {live.call.direction !== "inbound" && (
+              <button
+                onClick={markVoicemail}
+                disabled={busy}
+                title="It's a voicemail: end the call, mark it Voicemail and take the next call"
+                className="rounded-lg border border-hairline px-2.5 py-1 text-xs font-semibold text-ink hover:bg-black/5 disabled:opacity-50"
+              >
+                Voicemail
               </button>
             )}
             <button

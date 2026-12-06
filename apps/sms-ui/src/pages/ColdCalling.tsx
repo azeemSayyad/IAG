@@ -624,6 +624,7 @@ function PeoplePanel({ hourStart, hourEnd, counts, dials }: { hourStart: number;
   const [data, setData] = useState<{ total: number; items: Lead[] } | null>(null);
   const [busy, setBusy] = useState(false);
 
+  const [more, setMore] = useState(false);
   const load = useCallback(async () => {
     try {
       setData(await api(`/cold/leads?status=${tab}&limit=100`));
@@ -632,6 +633,23 @@ function PeoplePanel({ hourStart, hourEnd, counts, dials }: { hourStart: number;
     }
   }, [tab]);
   useEffect(() => { setData(null); load(); }, [load]);
+  // Next 100 (Stan, 2026-12-05: only the first 100 people — and their recordings — could be seen).
+  async function loadMore() {
+    if (!data || more) return;
+    setMore(true);
+    try {
+      const r = await api<{ total: number; items: Lead[] }>(`/cold/leads?status=${tab}&limit=100&offset=${data.items.length}`);
+      setData((d) => {
+        if (!d) return r;
+        const seen = new Set(d.items.map((l) => l.id));
+        return { total: r.total, items: [...d.items, ...r.items.filter((l) => !seen.has(l.id))] };
+      });
+    } catch {
+      /* transient */
+    } finally {
+      setMore(false);
+    }
+  }
 
   async function restart() {
     setBusy(true);
@@ -724,7 +742,13 @@ function PeoplePanel({ hourStart, hourEnd, counts, dials }: { hourStart: number;
             </tbody>
           </table>
           {data.total > data.items.length && (
-            <p className="py-1.5 text-center text-[11px] text-ink-faint">Showing {data.items.length} of {data.total.toLocaleString()}</p>
+            <div className="flex items-center justify-center gap-2 py-1.5 text-[11px] text-ink-faint">
+              Showing {data.items.length.toLocaleString()} of {data.total.toLocaleString()}
+              <button onClick={loadMore} disabled={more}
+                className="rounded-md border border-hairline bg-white px-2 py-0.5 font-semibold text-accent hover:border-accent disabled:opacity-50">
+                {more ? "Loading…" : "Show more"}
+              </button>
+            </div>
           )}
         </div>
       )}

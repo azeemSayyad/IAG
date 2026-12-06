@@ -50,7 +50,7 @@ def answer(db: Session, data: dict, params: dict) -> tuple[list[dict], list[dict
         att = service.find_attempt(db, params.get("a"), leg)
         if att is None or not att.cold_lead_id:
             return [{"action": "talk", "text": "Goodbye."}], []
-        return cold_calls.on_answer(db, att, leg)
+        return cold_calls.on_answer(db, att, leg, waited=params.get("w") == "1")
 
     # 1) Our outbound call to a customer was answered: hold them silently while
     #    machine detection decides (the "human" event bridges them).
