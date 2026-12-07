@@ -229,7 +229,7 @@ def callback_time(choice: str, now: datetime, state: str | None) -> datetime:
 
 DIALS_PER_DAY_CHOICES = (2, 3)        # a day's attempt: 3 (the PDF) or 2 (gentler)
 NUMBER_CAP_DEFAULT = 50               # calls per caller ID per day
-NUMBER_CAP_MIN, NUMBER_CAP_MAX = 10, 300
+NUMBER_CAP_MIN, NUMBER_CAP_MAX = 10, 350
 WARMUP_START = 20                     # a brand-new number's first day
 WARMUP_DAYS = 14                      # ... grows to the full cap over two weeks
 DNC_SCRUB_DAYS = 31                   # FTC TSR 16 CFR 310.4(b)(3)(iv)

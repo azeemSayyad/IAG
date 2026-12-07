@@ -1049,7 +1049,7 @@ function PacingPanel({ s, onSave, busy }: { s: Settings; onSave: (p: Partial<Set
             ))}
           </span>
         </div>
-        {row("Calls per number per day", "Each caller ID stops at this many calls a day (all dialers); the next number takes over", "number_daily_cap", 10, 300, 5)}
+        {row("Calls per number per day", "Each caller ID stops at this many calls a day (all dialers); the next number takes over", "number_daily_cap", 10, 350, 5)}
         <label className="flex items-center justify-between gap-3 py-1.5" title="A new number starts at 20 calls a day and grows to the limit over 2 weeks">
           <span className="text-xs text-ink-soft">Warm up new numbers</span>
           <input type="checkbox" checked={d.warmup} onChange={(e) => setD({ ...d, warmup: e.target.checked })} className="h-4 w-4 accent-[var(--accent)]" />
