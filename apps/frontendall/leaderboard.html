@@ -164,12 +164,12 @@ html[data-mode="dark"] .lb-seg.active{color:#fff}
 .comp-card{display:flex;flex-direction:column;justify-content:center;gap:16px;padding:24px;border-radius:16px;background:rgba(255,255,255,0.78);border:1px solid rgba(255,255,255,0.72);box-shadow:0 1px 2px rgba(26,31,42,0.04),0 6px 18px rgba(var(--accent-hover-rgb),0.07)}
 .comp-bar{display:flex;height:26px;border-radius:8px;overflow:hidden;background:rgba(26,31,42,0.06)}
 .comp-seg{height:100%;transition:width .4s ease}
-.comp-seg.aca{background:#E0A92E}.comp-seg.dental{background:#F0C879}.comp-seg.vision{background:#F6E6C8}
+.comp-seg.aca{background:#E0A92E}.comp-seg.dental{background:#F0C879}.comp-seg.vision{background:#F6E6C8}.comp-seg.anc{background:#B9862A}
 .comp-legend{display:flex;gap:26px;flex-wrap:wrap}
 .comp-leg{display:inline-flex;align-items:center;gap:8px;font-size:.875rem;color:var(--text)}
 .comp-leg b{font-weight:800;color:var(--strong)}
 .comp-dot{width:11px;height:11px;border-radius:3px;flex-shrink:0}
-.comp-dot.aca{background:#E0A92E}.comp-dot.dental{background:#F0C879}.comp-dot.vision{background:#F6E6C8}
+.comp-dot.aca{background:#E0A92E}.comp-dot.dental{background:#F0C879}.comp-dot.vision{background:#F6E6C8}.comp-dot.anc{background:#B9862A}
 html[data-mode="dark"] .hero-card,html[data-mode="dark"] .comp-card{background:rgba(24,28,36,0.78);border-color:rgba(255,255,255,0.08)}
 html[data-mode="dark"] .comp-bar{background:rgba(255,255,255,0.10)}
 @media(max-width:760px){.summary2{grid-template-columns:1fr}}
@@ -279,11 +279,13 @@ html[data-mode="dark"] .comp-bar{background:rgba(255,255,255,0.10)}
     <div class="comp-card">
       <div class="comp-bar">
         <div class="comp-seg aca" id="segAca" style="width:0"></div>
+        <div class="comp-seg anc" id="segAnc" style="width:0"></div>
         <div class="comp-seg dental" id="segDental" style="width:0"></div>
         <div class="comp-seg vision" id="segVision" style="width:0"></div>
       </div>
       <div class="comp-legend">
         <span class="comp-leg"><span class="comp-dot aca"></span>ACA <b id="tAca">0</b></span>
+        <span class="comp-leg"><span class="comp-dot anc"></span>Ancillary <b id="tAnc">0</b></span>
         <span class="comp-leg"><span class="comp-dot dental"></span>Dental <b id="tDental">0</b></span>
         <span class="comp-leg"><span class="comp-dot vision"></span>Vision <b id="tVision">0</b></span>
       </div>
@@ -304,6 +306,7 @@ html[data-mode="dark"] .comp-bar{background:rgba(255,255,255,0.10)}
             <th>Agent</th>
             <th class="num">Total deals</th>
             <th class="num">ACA</th>
+            <th class="num">Ancillary</th>
             <th class="num">Dental</th>
             <th class="num">Vision</th>
           </tr>
@@ -320,9 +323,11 @@ html[data-mode="dark"] .comp-bar{background:rgba(255,255,255,0.10)}
   const $ = (s,r=document)=>r.querySelector(s);
   function esc(s){ return String(s==null?'':s).replace(/[&<>"]/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c];}); }
   function setNum(id,v){ var el=$('#'+id); if(el) el.textContent = (typeof v==='number')?v:(Number(v)||0); }
-  function setBar(aca,dental,vision){
-    var tot=(aca+dental+vision)||1, s;
+  function setBar(aca,dental,vision,anc){
+    anc=anc||0;
+    var tot=(aca+dental+vision+anc)||1, s;
     if((s=$('#segAca')))    s.style.width=(aca/tot*100)+'%';
+    if((s=$('#segAnc')))    s.style.width=(anc/tot*100)+'%';
     if((s=$('#segDental'))) s.style.width=(dental/tot*100)+'%';
     if((s=$('#segVision'))) s.style.width=(vision/tot*100)+'%';
   }
@@ -333,10 +338,10 @@ html[data-mode="dark"] .comp-bar{background:rgba(255,255,255,0.10)}
       prettyDate=window.EBDates.prettyDate, presetRange=window.EBDates.presetRange;
   var FROM = presetRange('today').from, TO = presetRange('today').to;
 
-  function mixLine(a){ return 'ACA '+(a.total_aca||0)+' · Dental '+(a.total_dental||0)+' · Vision '+(a.total_vision||0); }
-  // Total deals = ACA + Dental + Vision (each coverage type counts as 1), computed
-  // client-side so the headline always equals its breakdown. No backend change.
-  function dealTotal(a){ return (a.total_aca||0)+(a.total_dental||0)+(a.total_vision||0); }
+  function mixLine(a){ return 'ACA '+(a.total_aca||0)+' · Ancillary '+(a.total_ancillary||0)+' · Dental '+(a.total_dental||0)+' · Vision '+(a.total_vision||0); }
+  // Total deals = every product sold: ACA + Ancillary + Dental + Vision (each counts as 1;
+  // Stan, 2026-12-07 — Ancillary used to count as nothing), so the headline equals its breakdown.
+  function dealTotal(a){ return (a.total_aca||0)+(a.total_ancillary||0)+(a.total_dental||0)+(a.total_vision||0); }
   function initials(name){ var p=String(name||'').trim().split(/\s+/); return (((p[0]||'')[0]||'?')+((p[1]||'')[0]||'')).toUpperCase(); }
 
   function renderBoard(board, meId){
@@ -380,6 +385,7 @@ html[data-mode="dark"] .comp-bar{background:rgba(255,255,255,0.10)}
         + '<td><strong>'+esc(a.agent_name||'—')+'</strong>'+(isMe?'<span class="youchip">You</span>':'')+'</td>'
         + '<td class="num"><span class="bignum">'+dealTotal(a)+'</span></td>'
         + '<td class="num mono">'+(a.total_aca||0)+'</td>'
+        + '<td class="num mono">'+(a.total_ancillary||0)+'</td>'
         + '<td class="num mono">'+(a.total_dental||0)+'</td>'
         + '<td class="num mono">'+(a.total_vision||0)+'</td>'
         + '</tr>';
@@ -397,9 +403,9 @@ html[data-mode="dark"] .comp-bar{background:rgba(255,255,255,0.10)}
       var qs = 'from='+encodeURIComponent(FROM)+'&to='+encodeURIComponent(TO)+'&_='+Date.now();
       var r = await window.__ebAPI.get('/compliance/deals/leaderboard?'+qs);
       var t = (r && r.totals) || {};
-      setNum('tTotal', (t.total_aca||0)+(t.total_dental||0)+(t.total_vision||0)); setNum('tAca', t.total_aca); setNum('tDental', t.total_dental);
-      setNum('tVision', t.total_vision);
-      setBar(t.total_aca||0, t.total_dental||0, t.total_vision||0);
+      setNum('tTotal', dealTotal(t)); setNum('tAca', t.total_aca); setNum('tDental', t.total_dental);
+      setNum('tVision', t.total_vision); setNum('tAnc', t.total_ancillary||0);
+      setBar(t.total_aca||0, t.total_dental||0, t.total_vision||0, t.total_ancillary||0);
       renderBoard((r && r.leaderboard) || [], r && r.me_agent_id);
       setLabel((r && r.from) || FROM, (r && r.to) || TO);
     }catch(e){ renderBoard([]); }

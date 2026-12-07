@@ -121,12 +121,18 @@ async def rest_number(data: dict = Body(...), db: Session = Depends(get_db),
 @router.post("/lists/{list_id}/{action}")
 async def list_action(list_id: str, action: str, db: Session = Depends(get_db),
                       tenant_id: str = Depends(get_tenant_id), _u: User = Depends(_require_power)):
-    if action not in ("pause", "resume"):
+    if action not in ("pause", "resume", "restore", "dial-again"):
         raise HTTPException(status_code=404, detail="Unknown action")
     try:
+        if action == "restore":            # Undo remove
+            return await _run(lists.restore, db, tenant_id, list_id)
+        if action == "dial-again":         # the whole list over, once everyone was called
+            return await _run(lists.dial_again, db, tenant_id, list_id)
         return await _run(lists.set_status, db, tenant_id, list_id, "PAUSED" if action == "pause" else "RUNNING")
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
 
 
 @router.delete("/lists/{list_id}")

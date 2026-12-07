@@ -20,6 +20,7 @@ from app.models.contact import Contact
 from app.models.expense import (
     AgentRate,
     AgentSaleRate,
+    DealPayOverride,
     ExpenseCategory,
     ExpenseEntry,
     ExpenseItem,
@@ -32,6 +33,7 @@ from app.models.direct_message import DirectMessage, DmGroup, DmGroupMember
 from app.models.training import TrainingStep
 from app.models.meeting import Meeting
 from app.models.presence import UserPresence
+from app.models.agent_document import AgentDocument
 from app.models.cold_dialer import ColdDialerSettings, ColdLead, ColdList
 from app.models.hs_auth import HsAuthBatch, HsAuthRequest, HsAuthRun, HsAutoHeartbeat, HsCampaignText, HsTextCampaign
 from app.models.notification import Notification
@@ -79,6 +81,7 @@ __all__ = [
     "ExpenseCategory",
     "ExpenseItem",
     "ExpenseEntry",
+    "DealPayOverride",
     "AgentRate",
     "AgentSaleRate",
     "Contact",
@@ -91,6 +94,7 @@ __all__ = [
     "TrainingStep",
     "Meeting",
     "UserPresence",
+    "AgentDocument",
     "Notification",
     "ApiKey",
     "SmsLead",

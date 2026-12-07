@@ -37,6 +37,8 @@ class ColdList(Base):
     skipped_invalid = Column(Integer, nullable=False, default=0)
     skipped_medicare = Column(Integer, nullable=False, default=0)    # Medicare rows: never cold called (CMS)
     skipped_sold = Column(Integer, nullable=False, default=0)        # already a client (compliance/sold.py)
+    continued = Column(Integer, nullable=False, default=0)           # carried an earlier list's plan over (migration 089)
+    skipped_talked = Column(Integer, nullable=False, default=0)      # talked to an agent in the last TALKED_DAYS
     # National Do-Not-Call scrub (FTC: at most 31 days old when we call). NULL = not
     # checked -> the list doesn't dial (schedule.dnc_fresh).
     dnc_checked_on = Column(Date, nullable=True)

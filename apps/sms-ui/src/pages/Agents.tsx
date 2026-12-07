@@ -4,7 +4,7 @@
  * open phone line — between calls (their own room) and during them (the server follows
  * them, app/voice_dialer/monitor.py). Agents are not told (owner's decision). */
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { api } from "../lib/api";
+import { api, authedFetch } from "../lib/api";
 import { getAccessToken } from "../lib/auth";
 import { getSocket } from "../lib/socket";
 import { endMonitor, nudgeMonitor, startAgentMonitor } from "../lib/voice";
@@ -212,6 +212,137 @@ function ListenBar() {
   );
 }
 
+// ---- Hiring documents (Stan, 2026-12-07): files per person, uploaded + downloadable ----
+
+type DocRow = { id: string; filename: string; content_type: string | null; size: number; uploaded_by: string | null; uploaded_at: string | null };
+type OnbRow = { field: string; label: string; filename: string; uploaded_at: string | null };
+type Docs = { documents: DocRow[]; onboarding: OnbRow[]; max_mb: number };
+
+function fileSize(n: number): string {
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${Math.round(n / 1024)} KB`;
+  return `${(n / 1024 / 1024).toFixed(1)} MB`;
+}
+
+/** Signed link for a file (the token rides in the URL, like recordings). */
+function fileUrl(path: string, download: boolean): string {
+  return `/api/v1${path}?token=${encodeURIComponent(getAccessToken() || "")}${download ? "&download=1" : ""}`;
+}
+
+function DocumentsDrawer({ who, onClose }: { who: { id: string; name: string } | null; onClose: () => void }) {
+  const [d, setD] = useState<Docs | null>(null);
+  const [err, setErr] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [drag, setDrag] = useState(false);
+  const [confirm, setConfirm] = useState<string | null>(null);
+  const load = useCallback(() => {
+    if (!who) return;
+    api<Docs>(`/agents-admin/agents/${who.id}/documents`).then((r) => { setD(r); setErr(""); }).catch((e) => setErr(reason(e)));
+  }, [who]);
+  useEffect(() => { setD(null); setErr(""); setConfirm(null); load(); }, [load]);
+
+  async function upload(files: FileList | File[] | null) {
+    if (!who || !files || !files.length) return;
+    setBusy(true);
+    setErr("");
+    try {
+      const fd = new FormData();
+      Array.from(files).forEach((f) => fd.append("files", f));
+      const res = await authedFetch(`/agents-admin/agents/${who.id}/documents`, { method: "POST", body: fd });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(JSON.stringify(body));
+      setD(body as Docs);
+    } catch (e) {
+      setErr(reason(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function remove(id: string) {
+    setBusy(true);
+    try {
+      await api(`/agents-admin/documents/${id}`, { method: "DELETE" });
+      setConfirm(null);
+      load();
+    } catch (e) {
+      setErr(reason(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Drawer open={!!who} icon="📁" onClose={onClose} title={who ? `${who.name} — documents` : "Documents"}
+      sub="Everything about hiring them: contracts, licenses, IDs… Download any time."
+      footer={<button className={btnGhost} onClick={onClose}>Close</button>}>
+      {err && <div role="alert" className="mb-3 rounded-lg border border-danger/30 bg-danger/10 px-3 py-2 text-xs font-semibold text-danger">{err}</div>}
+      <label
+        onDragOver={(e) => { e.preventDefault(); setDrag(true); }}
+        onDragLeave={() => setDrag(false)}
+        onDrop={(e) => { e.preventDefault(); setDrag(false); upload(e.dataTransfer.files); }}
+        className={`mb-4 flex cursor-pointer flex-col items-center justify-center rounded-xl border-2 border-dashed px-4 py-5 text-center text-sm ${drag ? "border-accent bg-accent/5" : "border-hairline hover:border-accent/60"}`}>
+        <input type="file" multiple className="hidden" disabled={busy}
+          onChange={(e) => { upload(e.target.files); e.target.value = ""; }} />
+        <span className="font-semibold text-ink">{busy ? "Uploading…" : "＋ Add documents"}</span>
+        <span className="mt-0.5 text-xs text-ink-muted">Click or drop files here · any type · up to {d?.max_mb ?? 25} MB each</span>
+      </label>
+
+      <h3 className="mb-1.5 text-xs font-bold uppercase tracking-wide text-ink-faint">Uploaded</h3>
+      {!d ? <p className="py-4 text-center text-sm text-ink-muted">Loading…</p>
+        : !d.documents.length ? <p className="mb-4 text-xs text-ink-muted">No documents yet.</p> : (
+        <ul className="mb-4 divide-y divide-hairline-soft">
+          {d.documents.map((x) => (
+            <li key={x.id} className="flex items-center justify-between gap-2 py-2 text-sm">
+              <div className="min-w-0">
+                <a href={fileUrl(`/agents-admin/documents/${x.id}/file`, false)} target="_blank" rel="noopener"
+                  className="block truncate font-semibold text-ink hover:text-accent" title="Open">{x.filename}</a>
+                <div className="text-xs text-ink-muted">
+                  {fileSize(x.size)} · {x.uploaded_at ? new Date(x.uploaded_at).toLocaleDateString() : ""}{x.uploaded_by ? ` · by ${x.uploaded_by}` : ""}
+                </div>
+              </div>
+              <div className="flex shrink-0 items-center gap-1.5">
+                {confirm === x.id ? (
+                  <>
+                    <span className="text-xs text-ink-muted">Remove?</span>
+                    <button className={`${btnGhost} text-danger`} disabled={busy} onClick={() => remove(x.id)}>Remove</button>
+                    <button className={btnGhost} onClick={() => setConfirm(null)}>Keep</button>
+                  </>
+                ) : (
+                  <>
+                    <a className={btnGhost} href={fileUrl(`/agents-admin/documents/${x.id}/file`, true)}>⬇ Download</a>
+                    <button className={btnGhost} onClick={() => setConfirm(x.id)} title="Remove from this list">✕</button>
+                  </>
+                )}
+              </div>
+            </li>
+          ))}
+        </ul>
+      )}
+
+      {!!d?.onboarding.length && (
+        <>
+          <h3 className="mb-1.5 text-xs font-bold uppercase tracking-wide text-ink-faint">From their onboarding application</h3>
+          <ul className="divide-y divide-hairline-soft">
+            {d.onboarding.map((o) => (
+              <li key={o.field} className="flex items-center justify-between gap-2 py-2 text-sm">
+                <div className="min-w-0">
+                  <div className="font-semibold text-ink">{o.label}</div>
+                  <div className="truncate text-xs text-ink-muted">{o.filename}</div>
+                </div>
+                <div className="flex shrink-0 gap-1.5">
+                  <a className={btnGhost} target="_blank" rel="noopener" href={fileUrl(`/agents-admin/agents/${who?.id}/onboarding/${o.field}/file`, false)}>Open</a>
+                  <a className={btnGhost} href={fileUrl(`/agents-admin/agents/${who?.id}/onboarding/${o.field}/file`, true)}>⬇ Download</a>
+                </div>
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
+    </Drawer>
+  );
+}
+
 function ManualRecording({ id, status }: { id: string; status: string | null }) {
   const [open, setOpen] = useState(false);
   if (status === "pending") return <span className="text-xs text-ink-faint">Saving…</span>;
@@ -341,6 +472,7 @@ export default function Agents() {
   const [err, setErr] = useState("");
   const [q, setQ] = useState("");
   const [open, setOpen] = useState<string | null>(null);
+  const [docsFor, setDocsFor] = useState<{ id: string; name: string } | null>(null);
   const [now, setNow] = useState(Date.now());
   const qs = period.period === "custom" ? `period=custom&from=${period.from}&to=${period.to}` : `period=${period.period}`;
   const periodLabel = period.period === "custom"
@@ -431,7 +563,7 @@ export default function Agents() {
                   <th className="py-2 pr-3 text-right">Appts</th>
                   <th className="py-2 pr-3 text-right">Breaks</th>
                   <th className="py-2 pr-3 text-right">Leads</th>
-                  <th className="py-2 text-right">Listen</th>
+                  <th className="py-2 text-right">Listen · Documents</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-hairline-soft">
@@ -455,7 +587,11 @@ export default function Agents() {
                     <td className="py-2 pr-3 text-right tabular-nums">{r.stats.break_seconds ? dur(r.stats.break_seconds) : "—"}</td>
                     <td className="py-2 pr-3 text-right tabular-nums">{r.stats.leads_worked}</td>
                     <td className="py-2 text-right" onClick={(e) => e.stopPropagation()}>
-                      <ListenButton row={r} available={list.listen_available} />
+                      <div className="flex items-start justify-end gap-1.5">
+                        <ListenButton row={r} available={list.listen_available} />
+                        <button className={btnGhost} title="Hiring documents: add and download"
+                          onClick={() => setDocsFor({ id: r.user_id, name: r.name })}>📁 Documents</button>
+                      </div>
                     </td>
                   </tr>
                 ))}
@@ -470,6 +606,7 @@ export default function Agents() {
       </section>
 
       <AgentDrawer userId={open} qs={qs} periodLabel={periodLabel} onClose={() => setOpen(null)} now={now} />
+      <DocumentsDrawer who={docsFor} onClose={() => setDocsFor(null)} />
     </div>
   );
 }

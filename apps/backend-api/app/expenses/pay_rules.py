@@ -15,7 +15,14 @@ How a week is priced (weeks are Monday-Sunday, Eastern):
      at that tier's rate, so crossing a threshold reprices the whole week.
   3. Dental pays once per application by household size (the number of people on
      the application), ancillary pays a flat amount once per application, vision
-     pays `vision_cents` (None = not offered yet = $0). None of these move the tier.
+     pays once per application by household size too (`vision_cents`, or
+     `vision_large_cents` from `dental_large_min` people; None = not offered
+     yet = $0). None of these move the tier.
+  4. A one-time deal exception (models.expense.DealPayOverride, set by an admin
+     on ONE deal) replaces that deal's whole pay with a fixed amount, e.g. an
+     ancillary deal worth $70 instead of $20. The deal still counts toward the
+     tier. The agent sees what the deal is worth; WHEN it is paid is the
+     manager's business (Stan, 2026-12-07).
 
 Past weeks never move when the rules are edited: a closed week is priced with
 the rules version that was in force when it closed, and with the tier exception
@@ -35,7 +42,7 @@ from sqlalchemy.orm import Session
 from app.core.config import settings
 from app.core.date_ranges import APPROVED_STATUSES
 from app.models.compliance import Deal
-from app.models.expense import PayException, PayRules
+from app.models.expense import DealPayOverride, PayException, PayRules
 
 # Seeded the first time a tenant's pay is read. STARTING POINTS only — every
 # value is editable from Expenses -> Company pay rules.
@@ -52,7 +59,8 @@ DEFAULT_RULES = {
     "dental_large_cents": 4000,        # household of dental_large_min or more
     "dental_large_min": 3,
     "ancillary_cents": 2000,
-    "vision_cents": None,              # None = not offered yet (pays nothing)
+    "vision_cents": 1000,              # per vision application; None = not offered yet
+    "vision_large_cents": 2000,        # household of dental_large_min or more (Stan, 2026-12-07)
     "per_member_carriers": ["anthem"], # carrier keys that count 1 commission per member
 }
 
@@ -125,6 +133,7 @@ def validate_rules(raw: dict) -> dict:
     if not isinstance(carriers, list):
         raise ValueError("per_member_carriers must be a list")
     keys = sorted({_carrier_key(c) for c in carriers if _carrier_key(c)})
+    vision = cents(raw.get("vision_cents"), "Vision", allow_none=True)
     return {
         "aca_tiers": tiers,
         "work_days": work_days,
@@ -132,7 +141,11 @@ def validate_rules(raw: dict) -> dict:
         "dental_large_cents": cents(raw.get("dental_large_cents"), "Dental (large household)"),
         "dental_large_min": large_min,
         "ancillary_cents": cents(raw.get("ancillary_cents"), "Ancillary"),
-        "vision_cents": cents(raw.get("vision_cents"), "Vision", allow_none=True),
+        "vision_cents": vision,
+        # None = same as the small household (older rule sets have no large rate).
+        "vision_large_cents": (None if vision is None else
+                               cents(raw.get("vision_large_cents", vision), "Vision (large household)",
+                                     allow_none=True)),
         "per_member_carriers": keys,
     }
 
@@ -218,6 +231,8 @@ class DealPay:
     units: int = 0                # ACA commissions this deal carries
     flat_cents: int = 0           # dental + ancillary + vision
     cents: int = 0
+    override: bool = False        # a one-time deal exception set the pay
+    rule_cents: int = 0           # what the rules alone pay
 
 
 def compute(db: Session, tenant_id, start: Optional[datetime] = None,
@@ -259,6 +274,12 @@ def compute(db: Session, tenant_id, start: Optional[datetime] = None,
                        .group_by(Deal.application_id).all()):
             household[aid] = n
 
+    ov_q = db.query(DealPayOverride).filter(DealPayOverride.tenant_id == tenant_id,
+                                            DealPayOverride.revoked_at.is_(None))
+    if agent_id is not None:
+        ov_q = ov_q.filter(DealPayOverride.agent_id == agent_id)
+    overrides = {o.deal_id: int(o.cents) for o in ov_q.order_by(DealPayOverride.created_at).all()}
+
     eq = db.query(PayException).filter(PayException.tenant_id == tenant_id)
     if agent_id is not None:
         eq = eq.filter(PayException.agent_id == agent_id)
@@ -266,14 +287,27 @@ def compute(db: Session, tenant_id, start: Optional[datetime] = None,
     for e in eq.order_by(PayException.created_at).all():
         excs.setdefault(e.agent_id, []).append(e)
 
-    lines, weeks = price(deals, household, excs, versions, now)
+    lines, weeks = price(deals, household, excs, versions, now, overrides)
     out = [p for p in lines if p.created_at >= lo and (end is None or p.created_at < end)]
     return out, weeks
 
 
-def price(deals: list, household: dict, excs: dict, versions: list, now: datetime) -> tuple[list[DealPay], dict]:
+def vision_cents_for(rules: dict, size: int) -> int:
+    small = rules.get("vision_cents")
+    if small is None:
+        return 0
+    large = rules.get("vision_large_cents")
+    if large is not None and size >= int(rules.get("dental_large_min", 3)):
+        return int(large)
+    return int(small)
+
+
+def price(deals: list, household: dict, excs: dict, versions: list, now: datetime,
+          overrides: Optional[dict] = None) -> tuple[list[DealPay], dict]:
     """The pay maths, with no database in it: approved deals (whole weeks, oldest
-    first) -> a DealPay per deal and a WeekPay per (agent, week)."""
+    first) -> a DealPay per deal and a WeekPay per (agent, week). `overrides` =
+    {deal_id: cents} one-time deal exceptions (replace that deal's whole pay)."""
+    overrides = overrides or {}
     tz = _tz()
     # agent -> week -> application -> deals
     grouped: dict = {}
@@ -290,7 +324,7 @@ def price(deals: list, household: dict, excs: dict, versions: list, now: datetim
         for app_key, members in apps.items():
             eap = any((m.deal_source or "") == "eap" for m in members)
             size = household.get(app_key, len(members)) if members[0].application_id else 1
-            single_given = dental_given = anc_given = False
+            single_given = dental_given = anc_given = vision_given = False
             for m in members:
                 p = DealPay(m.id, aid, m.created_at, (m.aca_count or 0) > 0, (m.dental_count or 0) > 0,
                             (m.vision_count or 0) > 0, (m.ancillary_count or 0) > 0)
@@ -306,8 +340,9 @@ def price(deals: list, household: dict, excs: dict, versions: list, now: datetim
                 if p.ancillary and not anc_given:
                     anc_given = True
                     p.flat_cents += int(rules["ancillary_cents"])
-                if p.vision:
-                    p.flat_cents += int(rules.get("vision_cents") or 0)
+                if p.vision and not vision_given:
+                    vision_given = True
+                    p.flat_cents += vision_cents_for(rules, size)
                 week_lines.append(p)
 
         units = sum(p.units for p in week_lines)
@@ -319,7 +354,13 @@ def price(deals: list, household: dict, excs: dict, versions: list, now: datetim
         rate = int(rules["aca_tiers"][idx]["cents"])
         wp = WeekPay(aid, wk, units, auto + 1, idx + 1, rate, exc.id if exc else None, closed=closed)
         for p in week_lines:
-            p.cents = p.units * rate + p.flat_cents
+            p.rule_cents = p.units * rate + p.flat_cents
+            if p.deal_id in overrides:
+                p.override = True
+                p.cents = overrides[p.deal_id]
+                wp.other_cents += p.cents
+                continue
+            p.cents = p.rule_cents
             wp.aca_cents += p.units * rate
             wp.other_cents += p.flat_cents
         weeks[(aid, wk)] = wp

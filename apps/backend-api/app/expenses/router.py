@@ -37,7 +37,7 @@ from app.models.agent import Agent
 from app.models.audit_log import AuditLog
 from app.models.compliance import Deal
 from app.models.expense import (
-    AgentRate, AgentSaleRate, ExpenseCategory, ExpenseEntry, ExpenseItem, PayException, PayRules,
+    AgentRate, AgentSaleRate, DealPayOverride, ExpenseCategory, ExpenseEntry, ExpenseItem, PayException, PayRules,
 )
 from app.models.user import User
 from app.schemas.expense import (
@@ -55,6 +55,8 @@ from app.schemas.expense import (
     ItemUpdate,
     RateResponse,
     RateSet,
+    DealPayLine,
+    DealPayOverrideSet,
     PayExceptionResponse,
     PayExceptionSet,
     PayPlanResponse,
@@ -73,7 +75,7 @@ router = APIRouter(prefix="/expenses", tags=["expenses"])
 _require_owner = require_role("super_admin")
 
 AUDIT_RESOURCES = ("expense_entry", "expense_item", "expense_category", "agent_rate", "agent_sale_rate",
-                   "pay_rules", "pay_exception")
+                   "pay_rules", "pay_exception", "deal_pay_override")
 
 
 # ── helpers ──────────────────────────────────────────────────────────────────
@@ -671,7 +673,86 @@ def agent_pay_plan(
         agent_id=agent_id, agent_name=_agent_names(db, tenant_id).get(agent_id, str(agent_id)),
         rules=versions[-1].rules, week=pay_rules.week_status(db, tenant_id, agent_id),
         exception=PayExceptionResponse.model_validate(exc) if exc else None, history=history,
+        deals=_deal_pay_lines(db, tenant_id, agent_id),
     )
+
+
+DEAL_PAY_DAYS = 60
+
+
+def _deal_pay_lines(db: Session, tenant_id: str, agent_id, days: int = DEAL_PAY_DAYS) -> list[DealPayLine]:
+    """The agent's approved deals of the last `days` days priced by the rules,
+    newest first, each with what it pays and any one-time exception on it."""
+    now = datetime.now(timezone.utc)
+    lines, _w = pay_rules.compute(db, tenant_id, now - timedelta(days=days), None, agent_id=agent_id, now=now)
+    if not lines:
+        return []
+    ids = [l.deal_id for l in lines]
+    deals = {d.id: d for d in db.query(Deal).filter(Deal.id.in_(ids)).all()}
+    ovs = {o.deal_id: o for o in db.query(DealPayOverride).filter(
+        DealPayOverride.tenant_id == tenant_id, DealPayOverride.deal_id.in_(ids),
+        DealPayOverride.revoked_at.is_(None)).order_by(DealPayOverride.created_at).all()}
+    out = []
+    for l in sorted(lines, key=lambda x: x.created_at, reverse=True):
+        d, o = deals.get(l.deal_id), ovs.get(l.deal_id)
+        prods = [n for n, on in (("ACA", l.aca), ("Dental", l.dental), ("Vision", l.vision),
+                                 ("Ancillary", l.ancillary)) if on]
+        out.append(DealPayLine(
+            deal_id=l.deal_id, customer_name=d.customer_name if d else None, carrier=d.carrier if d else None,
+            sold_at=l.created_at, products=prods, cents=l.cents, rule_cents=l.rule_cents,
+            override_cents=o.cents if o else None, override_reason=o.reason if o else None,
+            override_at=o.created_at if o else None))
+    return out
+
+
+def _live_override(db: Session, tenant_id: str, deal_id) -> Optional[DealPayOverride]:
+    return (db.query(DealPayOverride)
+            .filter(DealPayOverride.tenant_id == tenant_id, DealPayOverride.deal_id == deal_id,
+                    DealPayOverride.revoked_at.is_(None))
+            .order_by(DealPayOverride.created_at.desc()).first())
+
+
+@router.put("/deals/{deal_id}/pay-override", status_code=status.HTTP_201_CREATED)
+def set_deal_pay_override(
+    deal_id: UUID,
+    payload: DealPayOverrideSet,
+    db: Session = Depends(get_db),
+    tenant_id: str = Depends(get_tenant_id),
+    user: User = Depends(_require_owner),
+):
+    """One-time exception: this ONE deal pays `cents` instead of the rules' amount.
+    Replaces an exception already on the deal."""
+    deal = db.query(Deal).filter(Deal.tenant_id == tenant_id, Deal.id == deal_id).first()
+    if not deal:
+        raise HTTPException(status_code=404, detail="Deal not found")
+    now = datetime.now(timezone.utc)
+    old = _live_override(db, tenant_id, deal_id)
+    if old:
+        old.revoked_at, old.revoked_by = now, user.id
+    row = DealPayOverride(tenant_id=tenant_id, deal_id=deal_id, agent_id=deal.agent_id, cents=payload.cents,
+                          reason=payload.reason.strip(), created_by=user.id, created_at=now)
+    db.add(row)
+    db.commit()
+    _audit(db, tenant_id, user, "create", "deal_pay_override", row.id,
+           {"agent_id": str(deal.agent_id), "deal_id": str(deal_id), "customer": deal.customer_name,
+            "before_cents": old.cents if old else None, "cents": row.cents, "reason": row.reason})
+    return {"ok": True, "cents": row.cents}
+
+
+@router.delete("/deals/{deal_id}/pay-override", status_code=status.HTTP_204_NO_CONTENT)
+def clear_deal_pay_override(
+    deal_id: UUID,
+    db: Session = Depends(get_db),
+    tenant_id: str = Depends(get_tenant_id),
+    user: User = Depends(_require_owner),
+):
+    """Back to the company rules for this deal."""
+    row = _live_override(db, tenant_id, deal_id)
+    if row:
+        row.revoked_at, row.revoked_by = datetime.now(timezone.utc), user.id
+        db.commit()
+        _audit(db, tenant_id, user, "delete", "deal_pay_override", row.id,
+               {"agent_id": str(row.agent_id), "deal_id": str(deal_id), "cents": row.cents})
 
 
 @router.put("/agents/{agent_id}/pay-exception", response_model=PayExceptionResponse,

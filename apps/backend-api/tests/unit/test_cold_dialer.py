@@ -204,7 +204,7 @@ def test_upload_skips_bad_duplicate_and_dnc(env):
            "Di Fox,(305) 555-1003,Florida\nEd Kim,3055551004,florida\n")
     out = lists.upload(env.db, env.tenant, csv, "x.csv", None)
     assert out["imported"] == 2
-    assert out["skipped"] == {"duplicates": 1, "dnc": 1, "invalid": 1, "medicare": 0, "sold": 0}
+    assert out["skipped"] == {"duplicates": 1, "dnc": 1, "invalid": 1, "medicare": 0, "sold": 0, "talked": 0}
 
 
 def test_rule1_dials_agents_times_ratio(env):
@@ -1397,3 +1397,113 @@ def test_pause_becomes_texml():
 
     xml = telnyx.to_texml([{"action": "pause", "length": 2}, {"action": "redirect", "url": "https://x.test/a?w=1"}])
     assert '<Pause length="2"/>' in xml and "<Redirect" in xml
+
+
+
+# ---- Stan, 2026-12-06: one history per phone number (re-upload continues) -------------------
+
+def _finish_todays_try(env):
+    """Dial the single lead 3 times (no answer): today's attempt is over."""
+    for _ in range(3):
+        env.engine.tick(env.db, env.tenant)
+        att = _cold_atts(env, ("DIALING",))[0]
+        _ev(env, att, "timeout")
+        env.clock["now"] += timedelta(seconds=schedule.REDIAL_GAP_SECONDS)
+    return att
+
+
+def test_reupload_after_remove_continues_and_never_calls_twice_a_day(env):
+    from app.cold_dialer import lists
+
+    env.agent("Amy")
+    env.settings.lines_per_agent = 1.0
+    first = env.upload(1)
+    _finish_todays_try(env)
+    lists.remove(env.db, env.tenant, first["id"])
+    n = len(env.dialed)
+    again = env.upload(1)                               # the same file, uploaded again
+    assert again["imported"] == 1 and again["continued"] == 1
+    env.engine.tick(env.db, env.tenant)
+    assert len(env.dialed) == n                         # not called again today
+    from app.models.cold_dialer import ColdLead
+
+    env.db.expire_all()
+    lead = env.db.query(ColdLead).filter(ColdLead.list_id == again["id"]).one()
+    assert lead.days_tried == 1 and schedule.hours_tried_list(lead.hours_tried) == [10]
+    assert lead.set_date == date(2026, 11, 23)          # today's try is remembered
+
+
+def test_reupload_mid_attempt_counts_it_as_todays_try(env):
+    from app.cold_dialer import lists
+    from app.models.cold_dialer import ColdLead
+
+    env.agent("Amy")
+    env.settings.lines_per_agent = 1.0
+    first = env.upload(1)
+    env.engine.tick(env.db, env.tenant)
+    _ev(env, _cold_atts(env, ("DIALING",))[0], "timeout")   # 1 of 3 dials
+    lists.remove(env.db, env.tenant, first["id"])
+    again = env.upload(1)
+    env.db.expire_all()
+    lead = env.db.query(ColdLead).filter(ColdLead.list_id == again["id"]).one()
+    assert lead.set_dials == 0 and lead.days_tried == 1 and lead.next_dial_at > env.clock["now"]
+
+
+def test_talked_to_an_agent_lately_is_not_uploaded_again(env):
+    from app.cold_dialer import lists
+
+    env.agent("Amy")
+    env.settings.lines_per_agent = 1.0
+    env.upload(1)
+    env.engine.tick(env.db, env.tenant)
+    att = _cold_atts(env)[0]
+    env.calls.on_answer(env.db, att, att.call_uuid, waited=True)   # talked to Amy -> REACHED
+    out = env.upload(2)
+    assert out["imported"] == 1 and out["skipped"]["talked"] == 1
+
+
+def test_fl_limit_counts_every_list(env):
+    from app.models.cold_dialer import ColdLead
+    from app.models.sms import VoiceCallAttempt
+
+    env.upload(1, state="FL")
+    env.db.expire_all()
+    lead = env.db.query(ColdLead).filter(ColdLead.tenant_id == env.tenant).one()
+    for k in range(3):   # three calls to the same number from an older (removed) row
+        env.db.add(VoiceCallAttempt(tenant_id=env.tenant, phone_number=lead.phone_number, direction="outbound",
+                                    status="NO_ANSWER", created_at=env.clock["now"] - timedelta(hours=k + 1)))
+    env.db.flush()
+    assert len(env.engine._recent_dials(env.db, lead, env.clock["now"])) == 3
+
+
+def test_undo_remove_brings_people_back_unless_uploaded_again(env):
+    from app.cold_dialer import lists
+    from app.models.cold_dialer import ColdLead
+
+    a = env.upload(2)
+    lists.remove(env.db, env.tenant, a["id"])
+    assert [r["id"] for r in lists.removed_lists(env.db, env.tenant)] == [a["id"]]
+    env.clock["now"] += timedelta(minutes=1)
+    env.upload(1)                                         # one of them uploaded again since
+    out = lists.restore(env.db, env.tenant, a["id"])
+    assert out["status"] == "PAUSED" and out["restored"] == 1 and out["kept_removed"] == 1
+    env.db.expire_all()
+    assert sorted(l.status for l in env.db.query(ColdLead).filter(ColdLead.list_id == a["id"])) == ["READY", "REMOVED"]
+
+
+def test_dial_again_only_once_everyone_was_called(env):
+    import pytest as _pt
+    from app.cold_dialer import lists
+    from app.models.cold_dialer import ColdLead
+
+    env.agent("Amy")
+    env.settings.lines_per_agent = 1.0
+    out = env.upload(1)
+    with _pt.raises(ValueError, match="haven't been called yet"):
+        lists.dial_again(env.db, env.tenant, out["id"])
+    _finish_todays_try(env)
+    res = lists.dial_again(env.db, env.tenant, out["id"])
+    assert res["restarted"] == 1 and res["never_dialed"] == 0
+    env.db.expire_all()
+    lead = env.db.query(ColdLead).filter(ColdLead.list_id == out["id"]).one()
+    assert lead.status == "READY" and lead.hours_tried == 0 and lead.set_date is not None   # still not again today

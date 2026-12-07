@@ -140,6 +140,15 @@ pages, `prefs-extras.js` / `services/error-boundary.js` (injected links), and
   threadpool (`_run`). Doing that once froze the whole app.
 - Without Telnyx keys (non-production) a simulator plays the carrier for testing.
 
+## Agent pay — `app/expenses/pay_rules.py`, page Expenses → Agents → Pay plan
+
+Pay is derived from approved deals, never stored. **Vision** (Stan, 2026-12-07, migration 091): $10 per
+vision application, $20 for a household of `dental_large_min` (3)+ (`vision_large_cents`). **One-time deal
+exception** (`deal_pay_overrides`, `PUT/DELETE /expenses/deals/{id}/pay-override`): an admin sets ONE deal's
+whole pay (e.g. ancillary $70 instead of $20) with a reason; the deal still counts toward the ACA tier. The
+agent sees what the deal is worth in My Deals; WHEN it's paid (e.g. once the customer pays) is the manager's
+business, never shown to agents. Tests: `tests/unit/test_pay_rules.py`.
+
 ## Call recordings on sales — `app/compliance/call_recordings.py` (Stan, 2026-12-02)
 
 No recording upload on Log Sale (`add-deal.html`; the consent form is still required). Every call is
@@ -186,6 +195,13 @@ Click = drawer with their calls (recordings) and breaks.
   open"; a manual (Dial drawer) call has no room = can't be heard. Agents are not told (owner). Whisper only
   while on a call. The real carrier path (Redirect after a room ends, transfer of the listener's leg) is
   UNVERIFIED live — the simulator only fakes the answer. Tests: `tests/unit/test_agents_admin.py`.
+
+- **Hiring documents** (Stan, 2026-12-07, migration 090 `agent_documents`): "📁 Documents" next to each
+  person → drawer (`DocumentsDrawer`): upload any files (≤ 25 MB each, ≤ 20 at once; S3 when configured,
+  else inline), open / download (`/agents-admin/documents/{id}/file?token=…&download=1`, super_admin +
+  head + dev only), remove = hidden, bytes kept. Their onboarding application files (ID, FFM, agreement,
+  W-9, onboarding doc via `HireeOnboarding.created_agent_user_id`) are listed read-only below
+  (`agents_admin/documents.py`). Tests in `test_agents_admin.py`.
 
 ## Power Dialer (super_admin + head; was "Cold Calling") — `app/cold_dialer/`, page `/sms/#/cold`
 
@@ -245,6 +261,16 @@ Manager on the Dialer when an admin put them on Power Dialer (or Both). Rules li
   (agent or hold); the card stays hidden till then unless the detector said human
   (`service.card_wait`). Later the agent decides: one-tap **Voicemail** on the call dock
   (`AgentLine.tsx`, = disposition VOICEMAIL). The Auto Dialer is unchanged (3 s from connect).
+- **One history per phone number** (Stan, 2026-12-06, migration 089): upload looks up the newest
+  earlier cold lead with the number (any list, removed too: `lists._history` / `carry_over`) — never
+  dialed = new; talked to an agent within `schedule.TALKED_DAYS` (30) = skipped (`skipped.talked`);
+  else hours/days tried, today's attempt and caller ID carry over (`continued`; a cut-short attempt =
+  `finish_set`, all hours tried = RECYCLED). On another live list (READY/DIALING/CALLBACK/RECYCLED) =
+  duplicate. FL/OK 24 h count and the kept caller ID go by phone number (`engine._recent_dials`,
+  `_last_number`). **Undo remove** (`POST /cold/lists/{id}/restore`, removed lists of the last 30 days
+  in overview `removed_lists`): back PAUSED, people uploaded again since stay out. **Dial again**
+  (`POST /cold/lists/{id}/dial-again`): the whole list over, refused while anyone is `never_dialed`;
+  keeps `set_date` (once a day) and skips talked-within-30-days / DNC / sold.
 - Agent marks Voicemail on a cold call → back into its plan (`requeue_voicemail`).
 - Tests: `tests/unit/test_cold_dialer.py` (local Postgres, rolled back). Simulator works
   (start the API with blank TELNYX_* vars).

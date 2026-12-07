@@ -84,14 +84,48 @@ def test_per_member_carrier_is_a_setting():
 
 
 def test_dental_by_household_ancillary_flat_vision_unpaid_and_none_move_the_tier():
+    rules = dict(pr.DEFAULT_RULES, vision_cents=None)
     b = (Book().app(0, members=2, aca=False, dental=True)            # household of 2 -> $20
                .app(0, members=4, aca=False, dental=True)            # household of 4 -> $40
                .app(0, members=3, aca=False, ancillary=True)         # flat $20, once
-               .app(0, aca=False, vision=True))                      # not offered yet -> $0
-    lines, w = b.price()
+               .app(0, aca=False, vision=True))                      # not offered -> $0
+    lines, w = b.price(versions=[version(rules)])
     assert w.commissions == 0 and w.aca_cents == 0
     assert w.other_cents == 2000 + 4000 + 2000
     assert sum(l.cents for l in lines) == 8000
+
+
+def test_vision_10_per_application_20_for_a_family_of_3_plus():
+    b = (Book().app(0, aca=False, vision=True)                       # 1 person -> $10
+               .app(0, members=2, aca=False, vision=True)            # 2 people -> $10, once
+               .app(0, members=3, aca=False, vision=True)            # family of 3 -> $20, once
+               .app(0, members=5, vision=True))                      # ACA + vision family of 5
+    lines, w = b.price()
+    assert w.commissions == 1
+    assert w.other_cents == 1000 + 1000 + 2000 + 2000
+    assert sum(l.cents for l in lines) == 1000 + 1000 + 2000 + 2000 + 2000
+
+
+def test_older_rules_without_a_large_vision_rate_pay_the_flat_rate():
+    rules = dict(pr.DEFAULT_RULES, vision_cents=1500)
+    rules.pop("vision_large_cents")
+    _, w = Book().app(0, members=4, aca=False, vision=True).price(versions=[version(rules)])
+    assert w.other_cents == 1500
+
+
+def test_one_time_deal_exception_replaces_that_deal_only_and_still_counts_for_the_tier():
+    b = Book().app(0, aca=False, ancillary=True).app(0, aca=False, ancillary=True).many(1, 79)
+    special = b.deals[0].id
+    lines, weeks = pr.price(b.deals, b.household, {}, [version()], NOW_IN_WEEK, {special: 7000})
+    by = {l.deal_id: l for l in lines}
+    assert by[special].cents == 7000 and by[special].override and by[special].rule_cents == 2000
+    assert by[b.deals[1].id].cents == 2000                           # the other ancillary deal is unchanged
+    w = weeks[(AGENT, MON)]
+    assert w.tier == 1 and sum(l.cents for l in lines) == w.aca_cents + w.other_cents
+    # an overridden ACA deal still counts toward the tier
+    aca = b.deals[5].id
+    lines, weeks = pr.price(b.deals, b.household, {}, [version()], NOW_IN_WEEK, {aca: 0})
+    assert weeks[(AGENT, MON)].commissions == 79
 
 
 def test_tier_2_agent_selling_aca_plus_dental_to_a_family_of_4_earns_65():

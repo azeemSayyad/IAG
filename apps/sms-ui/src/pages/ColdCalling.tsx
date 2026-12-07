@@ -19,7 +19,11 @@ type Settings = {
 type ListRow = {
   id: string; name: string; status: "RUNNING" | "PAUSED"; created_at: string | null;
   total_rows: number; imported: number;
-  skipped: { duplicates: number; dnc: number; invalid: number; medicare: number; sold?: number };
+  skipped: { duplicates: number; dnc: number; invalid: number; medicare: number; sold?: number; talked?: number };
+  /** Rows that carried an earlier list's plan over (one history per phone number). */
+  continued?: number;
+  /** People still waiting for their first call — "Dial again" waits until 0. */
+  never_dialed?: number;
   dnc_checked_on: string | null; dnc_ok: boolean; dnc_expires_on: string | null;
   leads: Record<"READY" | "DIALING" | "CALLBACK" | "REACHED" | "RECYCLED" | "DNC" | "REMOVED" | "SOLD", number>;
   answered_30d: number; abandoned_30d: number; abandon_pct_30d: number;
@@ -48,6 +52,8 @@ type Overview = {
   today: { dials: number; answered: number; connected: number; voicemail: number; no_answer: number;
     abandoned: number; cut_by_queue: number; failed: number };
   lists: ListRow[];
+  /** Removed in the last 30 days, for Undo remove. */
+  removed_lists?: { id: string; name: string; imported: number; removed_at: string | null; created_at: string | null }[];
   numbers: NumberRow[];
 };
 type LiveAgent = {
@@ -200,9 +206,13 @@ function Empty({ children }: { children: React.ReactNode }) {
 
 // ---- lists --------------------------------------------------------------------------------
 
-function ListsPanel({ lists, reload, limitPct }: { lists: ListRow[]; reload: () => void; limitPct: number }) {
+function ListsPanel({ lists, removed = [], reload, limitPct }: {
+  lists: ListRow[]; removed?: NonNullable<Overview["removed_lists"]>; reload: () => void; limitPct: number;
+}) {
   const [busy, setBusy] = useState(false);
   const [confirm, setConfirm] = useState<string | null>(null);
+  const [confirmAgain, setConfirmAgain] = useState<string | null>(null);
+  const [showRemoved, setShowRemoved] = useState(false);
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [drag, setDrag] = useState(false);
   // A chosen file waits here until its agents are picked (Stan, 2026-11-30).
@@ -249,8 +259,9 @@ function ListsPanel({ lists, reload, limitPct }: { lists: ListRow[]; reload: () 
       if (!res.ok) throw new Error(body?.detail || "Upload failed");
       const r = body as ListRow;
       setPending(null);
-      const sk = r.skipped.duplicates + r.skipped.dnc + r.skipped.invalid + r.skipped.medicare + (r.skipped.sold || 0);
-      setMsg({ ok: true, text: `${r.name}: ${r.imported.toLocaleString()} added${sk ? ` · ${sk} skipped (${r.skipped.duplicates} duplicate, ${r.skipped.dnc} Do-Not-Call, ${r.skipped.sold || 0} already sold, ${r.skipped.medicare} Medicare, ${r.skipped.invalid} no phone)` : ""}${r.dnc_ok ? "" : " · press Mark DNC checked on it to start dialing"}` });
+      const sk = r.skipped.duplicates + r.skipped.dnc + r.skipped.invalid + r.skipped.medicare + (r.skipped.sold || 0) + (r.skipped.talked || 0);
+      const cont = r.continued || 0;
+      setMsg({ ok: true, text: `${r.name}: ${r.imported.toLocaleString()} added (${(r.imported - cont).toLocaleString()} new · ${cont.toLocaleString()} continued from earlier lists)${sk ? ` · ${sk} skipped (${r.skipped.duplicates} duplicate, ${r.skipped.dnc} Do-Not-Call, ${r.skipped.sold || 0} already sold, ${r.skipped.talked || 0} talked to an agent in the last 30 days, ${r.skipped.medicare} Medicare, ${r.skipped.invalid} no phone)` : ""}${r.dnc_ok ? "" : " · press Mark DNC checked on it to start dialing"}` });
       reload();
     } catch (e) {
       setMsg({ ok: false, text: e instanceof Error ? e.message : "Upload failed" });
@@ -271,12 +282,22 @@ function ListsPanel({ lists, reload, limitPct }: { lists: ListRow[]; reload: () 
     }
   }
 
-  async function act(id: string, action: "pause" | "resume" | "remove") {
+  async function act(id: string, action: "pause" | "resume" | "remove" | "restore" | "dial-again") {
     setBusy(true);
     try {
       if (action === "remove") await api(`/cold/lists/${id}`, { method: "DELETE" });
-      else await api(`/cold/lists/${id}/${action}`, { method: "POST" });
+      else {
+        const r = await api<ListRow & { restored?: number; kept_removed?: number; restarted?: number }>(`/cold/lists/${id}/${action}`, { method: "POST" });
+        if (action === "restore") {
+          setMsg({ ok: true, text: `${r.name} is back (paused): ${(r.restored || 0).toLocaleString()} people where they left off`
+            + `${r.kept_removed ? ` · ${r.kept_removed} stay out (uploaded again since)` : ""}. Press Resume to dial.` });
+        }
+        if (action === "dial-again") {
+          setMsg({ ok: true, text: `${r.name}: dialing the whole list over — ${(r.restarted || 0).toLocaleString()} people. Still once a day each.` });
+        }
+      }
       setConfirm(null);
+      setConfirmAgain(null);
       reload();
     } catch (e) {
       setMsg({ ok: false, text: errText(e, "That didn't work.") });
@@ -362,12 +383,25 @@ function ListsPanel({ lists, reload, limitPct }: { lists: ListRow[]; reload: () 
                   <div className="ml-auto flex items-center gap-1.5">
                     {confirm === l.id ? (
                       <>
-                        <span className="text-[11px] text-ink-muted">Stop for good?</span>
+                        <span className="text-[11px] text-ink-muted">Stop dialing this list? (Undo remove works for 30 days)</span>
                         <button onClick={() => act(l.id, "remove")} disabled={busy} className="rounded-lg bg-danger px-2.5 py-1 text-xs font-semibold text-white">Remove</button>
                         <button onClick={() => setConfirm(null)} className={btn}>Keep</button>
                       </>
+                    ) : confirmAgain === l.id ? (
+                      <>
+                        <span className="text-[11px] text-ink-muted">Start the whole list over? (still once a day each)</span>
+                        <button onClick={() => act(l.id, "dial-again")} disabled={busy} className="rounded-lg bg-accent px-2.5 py-1 text-xs font-semibold text-white">Dial again</button>
+                        <button onClick={() => setConfirmAgain(null)} className={btn}>Cancel</button>
+                      </>
                     ) : (
                       <>
+                        {l.imported > 0 && (
+                          <button onClick={() => setConfirmAgain(l.id)} disabled={busy || (l.never_dialed ?? 1) > 0}
+                            title={(l.never_dialed ?? 0) > 0
+                              ? `Available once everyone has been called at least once — ${(l.never_dialed ?? 0).toLocaleString()} not called yet`
+                              : "Start the whole list over from the first hour"}
+                            className={`${btn} disabled:opacity-40`}>Dial again</button>
+                        )}
                         <button onClick={() => act(l.id, running ? "pause" : "resume")} disabled={busy} className={btn}>{running ? "Pause" : "Resume"}</button>
                         <button onClick={() => setConfirm(l.id)} disabled={busy} className={`${btn} hover:text-danger`}>Remove</button>
                       </>
@@ -411,6 +445,26 @@ function ListsPanel({ lists, reload, limitPct }: { lists: ListRow[]; reload: () 
             );
           })}
         </ul>
+      )}
+      {removed.length > 0 && (
+        <div className="mt-3 border-t border-hairline-soft pt-2">
+          <button onClick={() => setShowRemoved((v) => !v)} className="text-xs font-semibold text-ink-muted hover:text-ink">
+            {showRemoved ? "▾" : "▸"} Removed lists ({removed.length}) — undo a remove
+          </button>
+          {showRemoved && (
+            <ul className="mt-1.5 space-y-1">
+              {removed.map((r) => (
+                <li key={r.id} className="flex items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-xs hover:bg-black/[0.03]">
+                  <span className="min-w-0 truncate">
+                    <b className="text-ink">{r.name}</b>
+                    <span className="text-ink-faint"> · {r.imported.toLocaleString()} people · removed {when(r.removed_at)}</span>
+                  </span>
+                  <button onClick={() => act(r.id, "restore")} disabled={busy} className={btn}>Undo remove</button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
       )}
     </Panel>
   );
@@ -1151,7 +1205,7 @@ export default function ColdCalling() {
       {/* Main + side */}
       <div className="grid gap-4 xl:grid-cols-3">
         <div className="space-y-4 xl:col-span-2">
-          <ListsPanel lists={ov.lists} reload={load} limitPct={limit} />
+          <ListsPanel lists={ov.lists} removed={ov.removed_lists} reload={load} limitPct={limit} />
           <NumbersPanel numbers={ov.numbers} reload={load} />
           <PeoplePanel hourStart={r.hour_start} hourEnd={r.hour_end} counts={counts} dials={r.dials_per_set} />
         </div>

@@ -1480,7 +1480,7 @@ def deals_leaderboard(
     # the whole leaderboard, so every coverage column is <= total and the per-agent
     # totals sum to the hero.
     sums = {}
-    for aid, a, d, v, dv, n in (
+    for aid, a, d, v, dv, n, anc in (
         db.query(
             Deal.agent_id,
             func.count(Deal.id).filter(Deal.aca_count > 0),
@@ -1488,6 +1488,8 @@ def deals_leaderboard(
             func.count(Deal.id).filter(Deal.vision_count > 0),
             func.count(Deal.id).filter((Deal.dental_count > 0) | (Deal.vision_count > 0)),
             func.count(Deal.id),
+            # Ancillary too (Stan, 2026-12-07: the board must count every product).
+            func.count(Deal.id).filter(Deal.ancillary_count > 0),
         )
         # Leaderboard counts APPROVED deals only (approved / paid / won) — never
         # denied/blocked or not-yet-approved (submitted).
@@ -1501,7 +1503,7 @@ def deals_leaderboard(
         .all()
     ):
         sums[aid] = {"aca": int(a or 0), "dental": int(d or 0), "vision": int(v or 0),
-                     "dv": int(dv or 0), "deals": int(n or 0)}
+                     "dv": int(dv or 0), "deals": int(n or 0), "ancillary": int(anc or 0)}
 
     # Every active agent + name, plus any agent who sold today but isn't active.
     name_map = {}
@@ -1526,7 +1528,7 @@ def deals_leaderboard(
     gone = disabled_agent_ids(db, tenant_id)
     board = []
     for aid in (set(name_map) | set(sums)) - gone:
-        s = sums.get(aid, {"aca": 0, "dental": 0, "vision": 0, "dv": 0, "deals": 0})
+        s = sums.get(aid, {"aca": 0, "dental": 0, "vision": 0, "dv": 0, "deals": 0, "ancillary": 0})
         board.append({
             "agent_id": str(aid),
             "agent_name": name_map.get(aid, "Unknown agent"),
@@ -1534,6 +1536,7 @@ def deals_leaderboard(
             "total_dental": s["dental"],
             "total_vision": s["vision"],
             "total_dental_vision": s["dv"],
+            "total_ancillary": s["ancillary"],
             # Per-agent TOTAL = COUNT(*) deal rows, so Σ per-agent == the hero exactly.
             # Coverage columns stay flag-counts; they overlap and do NOT sum to TOTAL
             # (the honest coverage identity). Board re-sorts by this; podium = table.
@@ -1550,6 +1553,7 @@ def deals_leaderboard(
             func.count(Deal.id).filter(Deal.dental_count > 0),
             func.count(Deal.id).filter(Deal.vision_count > 0),
             func.count(Deal.id).filter((Deal.dental_count > 0) | (Deal.vision_count > 0)),
+            func.count(Deal.id).filter(Deal.ancillary_count > 0),
         )
         .filter(
             Deal.tenant_id == tenant_id,
@@ -1572,6 +1576,7 @@ def deals_leaderboard(
             "total_dental": int(h[2] or 0),
             "total_vision": int(h[3] or 0),
             "total_dental_vision": int(h[4] or 0),
+            "total_ancillary": int(h[5] or 0),
             "agent_count": len([b for b in board if b["total_deals"] > 0]),
         },
         "leaderboard": board,

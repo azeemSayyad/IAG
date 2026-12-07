@@ -249,3 +249,24 @@ class PayException(Base):
     __table_args__ = (
         Index("idx_pay_exceptions_tenant_agent", "tenant_id", "agent_id", "created_at"),
     )
+
+
+class DealPayOverride(Base):
+    """A one-time pay exception on ONE deal (Stan, 2026-12-07): the deal pays
+    `cents` instead of what the company pay rules give it, e.g. an ancillary
+    deal worth $70 instead of $20. The deal still counts toward the agent's
+    ACA tier. At most one live row per deal (a change revokes the old row);
+    never deleted, so the audit trail keeps every amount."""
+
+    __tablename__ = "deal_pay_overrides"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    tenant_id = Column(UUID(as_uuid=True), ForeignKey("tenants.id"), nullable=False, index=True)
+    deal_id = Column(UUID(as_uuid=True), ForeignKey("deals.id", ondelete="CASCADE"), nullable=False, index=True)
+    agent_id = Column(UUID(as_uuid=True), ForeignKey("agents.id"), nullable=False, index=True)
+    cents = Column(Integer, nullable=False)
+    reason = Column(String(500), nullable=False)
+    created_by = Column(UUID(as_uuid=True), ForeignKey("users.id"), nullable=True)
+    created_at = Column(DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc))
+    revoked_at = Column(DateTime(timezone=True), nullable=True)
+    revoked_by = Column(UUID(as_uuid=True), ForeignKey("users.id"), nullable=True)

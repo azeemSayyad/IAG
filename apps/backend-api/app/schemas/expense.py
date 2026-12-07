@@ -308,6 +308,25 @@ class PayWeek(BaseModel):
     current: bool = False
 
 
+class DealPayLine(BaseModel):
+    """One approved deal and what it pays (for one-time deal exceptions)."""
+    deal_id: UUID
+    customer_name: Optional[str] = None
+    carrier: Optional[str] = None
+    sold_at: datetime
+    products: List[str]
+    cents: int                   # what it pays now
+    rule_cents: int              # what the company rules alone pay
+    override_cents: Optional[int] = None
+    override_reason: Optional[str] = None
+    override_at: Optional[datetime] = None
+
+
+class DealPayOverrideSet(BaseModel):
+    cents: int = Field(ge=0, le=10_000_00)
+    reason: str = Field(min_length=3, max_length=500)
+
+
 class PayPlanResponse(BaseModel):
     agent_id: UUID
     agent_name: str
@@ -315,3 +334,4 @@ class PayPlanResponse(BaseModel):
     week: dict                   # pay_rules.week_status for the week in progress
     exception: Optional[PayExceptionResponse] = None
     history: List[PayWeek]
+    deals: List[DealPayLine] = []  # recent approved deals, newest first

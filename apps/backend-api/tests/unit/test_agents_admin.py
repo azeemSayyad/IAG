@@ -85,7 +85,7 @@ def e(monkeypatch):
 
 def test_only_super_admin_sees_the_page():
     for route in r.router.routes:
-        gated = any(d.call is r._require_owner for d in route.dependant.dependencies)
+        gated = any(d.call in (r._require_owner, r._file_user) for d in route.dependant.dependencies)
         assert gated == (route.path != "/presence"), route.path
     with pytest.raises(HTTPException):
         r._require_owner(SimpleNamespace(role="agent"))
@@ -305,3 +305,54 @@ def test_a_break_left_open_counts_two_hours_at_most(e):
     assert st["breaks"] == 2 and st["break_seconds"] == 4 * 3600
     d = svc.detail(e.db, e.tenant, e.boss, amy.id, "custom", (_now() - timedelta(days=6)).date().isoformat(), _now().date().isoformat())
     assert all(b["capped"] and b["seconds"] == 7200 for b in d["breaks"])
+
+
+# ---- hiring documents (Stan, 2026-12-07) -------------------------------------------------
+
+def test_documents_upload_list_download_remove(e, monkeypatch):
+    from app.agents_admin import documents as docs
+    from app.agents_admin import router as rt
+    from app.calls.s3_storage import s3_storage
+
+    monkeypatch.setattr(s3_storage, "configured", lambda: False)   # stored inline
+    amy = e.user("Amy")
+    out = docs.save(e.db, e.tenant, e.boss, amy.id, [("offer letter.pdf", "application/pdf", b"%PDF-1"),
+                                                     ("license.png", "image/png", b"png")])
+    assert sorted(d["filename"] for d in out["documents"]) == ["license.png", "offer letter.pdf"]
+    first = next(d for d in out["documents"] if d["filename"] == "offer letter.pdf")
+    resp = rt._file_response(docs.open_file(e.db, e.tenant, first["id"]), download=True)
+    assert resp.body == b"%PDF-1" and "attachment" in resp.headers["content-disposition"]
+    assert docs.remove(e.db, e.tenant, first["id"])
+    assert [d["filename"] for d in docs.listing(e.db, e.tenant, amy.id)["documents"]] == ["license.png"]
+    assert docs.open_file(e.db, e.tenant, first["id"]) is None             # removed: no longer served
+    with pytest.raises(ValueError, match="over 25 MB"):
+        docs.save(e.db, e.tenant, e.boss, amy.id, [("big.pdf", "application/pdf", b"x" * (docs.MAX_BYTES + 1))])
+    with pytest.raises(ValueError, match="empty"):
+        docs.save(e.db, e.tenant, e.boss, amy.id, [("blank.pdf", "application/pdf", b"")])
+
+
+def test_documents_include_the_onboarding_files(e):
+    from app.agents_admin import documents as docs
+    from app.models.hiree import HireeOnboarding, OnboardingDocument
+
+    amy = e.user("Amy")
+    key = f"hiree-onboarding/{uuid.uuid4()}/w9.pdf"
+    e.db.add(OnboardingDocument(key=key, filename="w9.pdf", content_type="application/pdf", byte_size=3,
+                                storage="db", data=b"W-9"))
+    e.db.add(HireeOnboarding(tenant_id=e.tenant, full_legal_name="Amy T", email="amy@x.test", w9_key=key,
+                             created_agent_user_id=amy.id, status="approved"))
+    e.db.commit()
+    onb = docs.listing(e.db, e.tenant, amy.id)["onboarding"]
+    assert [(o["field"], o["label"], o["filename"]) for o in onb] == [("w9_key", "Signed W-9", "w9.pdf")]
+    assert docs.open_onboarding(e.db, e.tenant, amy.id, "w9_key")[1] == b"W-9"
+    assert docs.open_onboarding(e.db, e.tenant, amy.id, "password") is None   # only the known fields
+
+
+def test_document_files_only_for_owner_and_head(e):
+    from app.agents_admin import router as rt
+
+    for role in ("super_admin", "head", "dev"):
+        assert rt._file_user(SimpleNamespace(role=role)).role == role
+    for role in ("agent", "manager", "tenant_admin"):
+        with pytest.raises(HTTPException):
+            rt._file_user(SimpleNamespace(role=role))

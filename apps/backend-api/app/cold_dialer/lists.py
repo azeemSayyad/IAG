@@ -132,7 +132,8 @@ def upload(db: Session, tenant_id: str, content: str, name: str, user_id: str | 
     live = {
         p for (p,) in db.query(ColdLead.phone_number)
         .join(ColdList, ColdList.id == ColdLead.list_id)
-        .filter(ColdLead.tenant_id == tenant_id, ColdLead.status.in_(LIVE), ColdList.deleted_at.is_(None))
+        .filter(ColdLead.tenant_id == tenant_id, ColdLead.status.in_(LIVE + ("RECYCLED",)),
+                ColdList.deleted_at.is_(None))
         .all()
     }
     lst = ColdList(tenant_id=tenant_id, name=(name or "list.csv").strip()[:255], uploaded_by=user_id,
@@ -146,8 +147,10 @@ def upload(db: Session, tenant_id: str, content: str, name: str, user_id: str | 
         return pool_ingest._clean_value(row.get(h)) if h else ""
 
     sold = sold_numbers(db, tenant_id, [val(r, "phone") for r in rows])
+    history = _history(db, tenant_id, [replies.normalize_phone(val(r, "phone")) for r in rows])
+    now = engine._now()
     seen: set[str] = set()
-    imported = dup = dnc_n = bad = medicare = sold_n = 0
+    imported = dup = dnc_n = bad = medicare = sold_n = continued = talked = 0
     for i, row in enumerate(rows, start=1):
         phone = replies.normalize_phone(val(row, "phone"))
         if not phone:
@@ -173,23 +176,152 @@ def upload(db: Session, tenant_id: str, content: str, name: str, user_id: str | 
         state_raw = val(row, "state")
         fields = [[h, pool_ingest._clean_value(row.get(h))] for h in extra if pool_ingest._clean_value(row.get(h))]
         address = pool_ingest._compose_address(val(row, "address"), val(row, "city"), state_raw, val(row, "zip_code"))
-        db.add(ColdLead(
+        lead = ColdLead(
             tenant_id=tenant_id, list_id=lst.id, row_no=i, phone_number=phone,
             first_name=first[:120] or None, last_name=last[:120] or None,
             state=rules.state_code(state_raw), details={"fields": fields, "address": address},
-        ))
+            status="READY", set_dials=0, hours_tried=0, days_tried=0, total_dials=0,
+        )
+        kind = carry_over(lead, history.get(phone), now)
+        if kind == "talked":                       # talked to an agent lately: not again yet
+            talked += 1
+            continue
+        continued += kind == "continued"
+        db.add(lead)
         imported += 1
         if imported % 500 == 0:
             db.flush()
     lst.imported, lst.skipped_duplicates, lst.skipped_dnc, lst.skipped_invalid = imported, dup, dnc_n, bad
     lst.skipped_medicare = medicare
     lst.skipped_sold = sold_n
+    lst.continued, lst.skipped_talked = continued, talked
     if not imported:
         db.rollback()
         raise ValueError(f"No leads were added from {len(rows)} rows ({dup} duplicates, {dnc_n} on Do-Not-Call, "
-                         f"{sold_n} already sold, {medicare} Medicare, {bad} without a usable phone).")
+                         f"{sold_n} already sold, {talked} talked to an agent in the last {schedule.TALKED_DAYS} days, {medicare} Medicare, {bad} without a usable phone).")
     db.commit()
     return list_dict(db, lst)
+
+
+# ---- one history per phone number (Stan, 2026-12-06) -------------------------------------
+# Deleting a list and uploading it again used to start everyone over: called twice the
+# same day, the FL/OK 3-in-24h limit bypassed. A number called before now continues
+# its plan on the new list (the engine also counts the 24 h limit and the caller ID
+# per phone number).
+
+def _history(db: Session, tenant_id: str, phones) -> dict:
+    """phone -> the newest earlier cold lead with that number (any list, removed too)."""
+    phones = sorted({p for p in phones if p})
+    out: dict = {}
+    for i in range(0, len(phones), 1000):
+        for lead in (
+            db.query(ColdLead)
+            .filter(ColdLead.tenant_id == tenant_id, ColdLead.phone_number.in_(phones[i:i + 1000]))
+            .order_by(ColdLead.phone_number, ColdLead.created_at.desc())
+            .distinct(ColdLead.phone_number)
+            .all()
+        ):
+            out[lead.phone_number] = lead
+    return out
+
+
+def carry_over(new: ColdLead, old: ColdLead | None, now: datetime) -> str:
+    """Give a new list row the person's earlier plan. Returns
+    "new" (never dialed, or talked to an agent over TALKED_DAYS ago: a fresh plan),
+    "talked" (talked to an agent within TALKED_DAYS: don't add them), or
+    "continued" (hours tried, days, today's attempt and caller ID carried over)."""
+    if old is None:
+        return "new"
+    if old.reached_at is not None:
+        if now - old.reached_at < timedelta(days=schedule.TALKED_DAYS):
+            return "talked"
+        return "new"
+    if not (old.total_dials or old.hours_tried):
+        return "new"
+    for f in ("hours_tried", "days_tried", "total_dials", "last_result", "last_dial_at",
+              "set_date", "set_hour", "set_from", "set_dials"):
+        setattr(new, f, getattr(old, f))
+    if new.set_dials:
+        engine.finish_set(new, now)            # an attempt cut short counts: next one tomorrow
+    elif schedule.all_hours_tried(new.hours_tried or 0):
+        new.status = "RECYCLED"
+        new.recycled_at = old.recycled_at or now
+    return "continued"
+
+
+def restore(db: Session, tenant_id: str, list_id: str) -> dict:
+    """Undo remove: the list comes back paused, each person where they were — except
+    anyone uploaded again since (their newer row carries their plan on)."""
+    lst = (db.query(ColdList)
+           .filter(ColdList.id == list_id, ColdList.tenant_id == tenant_id, ColdList.deleted_at.isnot(None))
+           .first())
+    if lst is None:
+        raise LookupError("List not found")
+    removed = db.query(ColdLead).filter(ColdLead.list_id == lst.id, ColdLead.status == "REMOVED").all()
+    newer = {
+        p for (p,) in db.query(ColdLead.phone_number)
+        .join(ColdList, ColdList.id == ColdLead.list_id)
+        .filter(ColdLead.tenant_id == tenant_id, ColdLead.list_id != lst.id,
+                ColdLead.phone_number.in_([l.phone_number for l in removed] or [""]),
+                ColdLead.created_at > lst.created_at, ColdLead.status != "REMOVED",
+                ColdList.deleted_at.is_(None))
+        .all()
+    }
+    back = 0
+    for lead in removed:
+        if lead.phone_number in newer:
+            continue
+        lead.status = "RECYCLED" if schedule.all_hours_tried(lead.hours_tried or 0) else "READY"
+        lead.next_dial_at = None
+        back += 1
+    lst.deleted_at = None
+    lst.status = "PAUSED"
+    db.commit()
+    return {**list_dict(db, lst), "restored": back, "kept_removed": len(removed) - back}
+
+
+def dial_again(db: Session, tenant_id: str, list_id: str) -> dict:
+    """Stan, 2026-12-06: start the WHOLE list over — only once every person on it has
+    been called at least once. Talked to an agent within TALKED_DAYS, opted out and
+    sold stay out; "once a day" and the FL/OK limit still hold (set_date and the
+    per-phone 24 h count are kept)."""
+    lst = _get(db, tenant_id, list_id)
+    never = never_dialed(db, [lst.id]).get(str(lst.id), 0)
+    if never:
+        raise ValueError(f"{never:,} people on this list haven't been called yet — it can be dialed again once everyone has.")
+    cutoff = engine._now() - timedelta(days=schedule.TALKED_DAYS)
+    n = (
+        db.query(ColdLead)
+        .filter(ColdLead.list_id == lst.id,
+                (ColdLead.status.in_(("READY", "CALLBACK", "RECYCLED")))
+                | ((ColdLead.status == "REACHED") & (ColdLead.reached_at < cutoff)))
+        .update({"status": "READY", "hours_tried": 0, "days_tried": 0, "set_dials": 0, "set_hour": None,
+                 "next_dial_at": None, "recycled_at": None, "reached_at": None, "callback_choice": None},
+                synchronize_session=False)
+    )
+    lst.status = "RUNNING"
+    db.commit()
+    return {**list_dict(db, lst), "restarted": n}
+
+
+def never_dialed(db: Session, list_ids: list) -> dict:
+    """{list_id: people still waiting for their very first call}."""
+    if not list_ids:
+        return {}
+    return {str(lid): n for lid, n in (
+        db.query(ColdLead.list_id, func.count(ColdLead.id))
+        .filter(ColdLead.list_id.in_(list_ids), ColdLead.status.in_(("READY", "CALLBACK", "DIALING")),
+                func.coalesce(ColdLead.total_dials, 0) == 0)
+        .group_by(ColdLead.list_id).all())}
+
+
+def removed_lists(db: Session, tenant_id: str, days: int = 30) -> list[dict]:
+    """Lists removed in the last `days` days, for Undo remove."""
+    since = engine._now() - timedelta(days=days)
+    return [{"id": str(l.id), "name": l.name, "imported": l.imported, "removed_at": _iso(l.deleted_at),
+             "created_at": _iso(l.created_at)}
+            for l in db.query(ColdList).filter(ColdList.tenant_id == tenant_id, ColdList.deleted_at >= since)
+            .order_by(ColdList.deleted_at.desc()).all()]
 
 
 # ---- lists -----------------------------------------------------------------------------
@@ -215,6 +347,8 @@ def _counts(db: Session, list_ids: list) -> dict:
         .all()
     ):
         out.setdefault(str(lid), {}).update({"_later": n, "_next": first})
+    for lid, n in never_dialed(db, list_ids).items():
+        out.setdefault(lid, {})["_never"] = n
     return out
 
 
@@ -237,13 +371,16 @@ def list_dict(db: Session, lst: ColdList, counts: dict | None = None, abandon: d
         "imported": lst.imported,
         "skipped": {"duplicates": lst.skipped_duplicates, "dnc": lst.skipped_dnc, "invalid": lst.skipped_invalid,
                     "medicare": lst.skipped_medicare or 0,
-                    "sold": lst.skipped_sold or 0},
+                    "sold": lst.skipped_sold or 0,
+                    "talked": lst.skipped_talked or 0},
         "dnc_checked_on": _iso(lst.dnc_checked_on),
         "dnc_ok": schedule.dnc_fresh(lst.dnc_checked_on, engine.today_et()),
         "dnc_expires_on": _iso(lst.dnc_checked_on + timedelta(days=schedule.DNC_SCRUB_DAYS))
                           if lst.dnc_checked_on else None,
         "leads": {k: c.get(k, 0) for k in ("READY", "DIALING", "CALLBACK", "REACHED", "RECYCLED", "DNC", "REMOVED", "SOLD")},
         # READY + CALLBACK split: due now vs waiting for a later time (next_due_at = the first of those).
+        "never_dialed": c.get("_never", 0),   # Dial again waits until this is 0
+        "continued": lst.continued or 0,
         "due_now": c.get("READY", 0) + c.get("CALLBACK", 0) - c.get("_later", 0),
         "later": c.get("_later", 0),
         "next_due_at": _iso(c.get("_next")),
@@ -305,7 +442,7 @@ def remove(db: Session, tenant_id: str, list_id: str) -> dict:
     """Stop dialing a list for good. Leads are kept (calls point at them);
     ringing calls finish on their own."""
     lst = _get(db, tenant_id, list_id)
-    lst.deleted_at = _now()
+    lst.deleted_at = engine._now()
     lst.status = "PAUSED"
     db.query(ColdLead).filter(ColdLead.list_id == lst.id, ColdLead.status.in_(("READY", "CALLBACK"))).update(
         {"status": "REMOVED", "next_dial_at": None}, synchronize_session=False)
@@ -500,6 +637,7 @@ def overview(db: Session, tenant_id: str, period: str = "today", date_from: str 
             "failed": by.get("FAILED", 0),
         },
         "lists": all_lists(db, tenant_id),
+        "removed_lists": removed_lists(db, tenant_id),
         "numbers": numbers,
     }
 

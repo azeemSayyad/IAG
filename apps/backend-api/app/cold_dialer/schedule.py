@@ -47,6 +47,9 @@ HOLD_LIMIT_SECONDS = 300  # rule 7: 5 minutes on hold
 # VOICEMAIL_DROP_SECONDS after pickup a "voicemail" still hangs up (the agent's card
 # stays hidden till then); later the agent decides (one-tap Voicemail).
 ANSWER_WAIT_SECONDS = 2
+# Someone who talked to an agent isn't cold called again from a new list for this long
+# (Stan, 2026-12-06).
+TALKED_DAYS = 30
 VOICEMAIL_DROP_SECONDS = 4
 NUMBER_DAYS = 2           # caller ID: one number for 2 days of attempts (6 dials), new one on day 3 (Stan, 2026-11-24)
 

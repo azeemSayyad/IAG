@@ -70,6 +70,7 @@ type PayRuleSet = {
   aca_tiers: PayTier[]; work_days: number;
   dental_small_cents: number; dental_large_cents: number; dental_large_min: number;
   ancillary_cents: number; vision_cents: number | null;   // null = not offered yet
+  vision_large_cents?: number | null;                     // family of dental_large_min+ (null = same)
   per_member_carriers: string[];                          // carrier keys counted per member
 };
 type PayRulesResp = { rules: PayRuleSet; starts_on: string; updated_at: string; carriers: string[] };
@@ -78,11 +79,18 @@ type PayWeekStatus = {
   exception: boolean; aca_cents: number; other_cents: number;
   next_tier: number | null; next_at: number | null; next_rate_cents: number | null; to_next: number | null;
 };
+type DealPayLine = {
+  deal_id: string; customer_name: string | null; carrier: string | null; sold_at: string;
+  products: string[]; cents: number; rule_cents: number;
+  override_cents: number | null; override_reason: string | null; override_at: string | null;
+};
 type PayPlan = {
   agent_id: string; agent_name: string; rules: PayRuleSet; week: PayWeekStatus;
   exception: { id: string; tier: number; ends_on: string | null; reason: string } | null;
   history: (PayWeekStatus & { current: boolean })[];
+  deals?: DealPayLine[];
 };
+const visionLarge = (r: PayRuleSet) => r.vision_large_cents ?? r.vision_cents;
 type Summary = {
   range: { from: string; to: string };
   granularity: string;
@@ -1374,6 +1382,7 @@ const RESOURCE_LABEL: Record<string, string> = {
   agent_sale_rate: "Per-sale rate",
   pay_rules: "Pay rules",
   pay_exception: "Tier exception",
+  deal_pay_override: "Deal exception",
 };
 const ACTION_COLOR: Record<string, string> = {
   create: "#059669", update: "#2563EB", post: "#C026D3", void: "#E11D48",
@@ -1419,6 +1428,7 @@ function CompanyPayRules({ data, busy, onSave }: {
   const [anc, setAnc] = useState("");
   const [visionOn, setVisionOn] = useState(false);
   const [vision, setVision] = useState("");
+  const [visionL, setVisionL] = useState("");
   const [perMember, setPerMember] = useState<string[]>([]);
   const [startsOn, setStartsOn] = useState("");
 
@@ -1429,7 +1439,7 @@ function CompanyPayRules({ data, busy, onSave }: {
     setTiers(r.aca_tiers.map((t) => ({ min: String(t.min), pay: d2(t.cents) })));
     setWorkDays(String(r.work_days)); setDSmall(d2(r.dental_small_cents)); setDLarge(d2(r.dental_large_cents));
     setDMin(String(r.dental_large_min)); setAnc(d2(r.ancillary_cents));
-    setVisionOn(r.vision_cents != null); setVision(d2(r.vision_cents));
+    setVisionOn(r.vision_cents != null); setVision(d2(r.vision_cents)); setVisionL(d2(visionLarge(r)));
     setPerMember(r.per_member_carriers); setStartsOn(data.starts_on);
     setOpen(true);
   };
@@ -1456,6 +1466,7 @@ function CompanyPayRules({ data, busy, onSave }: {
     dental_large_min: parseInt(dMin, 10) || 3,
     ancillary_cents: parseMoney(anc),
     vision_cents: visionOn ? parseMoney(vision) : null,
+    vision_large_cents: visionOn ? parseMoney(visionL || vision) : null,
     per_member_carriers: perMember,
   }, startsOn).then((ok) => { if (ok) setOpen(false); });
 
@@ -1534,13 +1545,16 @@ function CompanyPayRules({ data, busy, onSave }: {
                     <span className="rounded bg-black/10 px-1.5 py-0.5 text-[0.6rem] font-bold uppercase tracking-wide text-ink-muted">Not offered yet</span>
                   )}
                 </div>
-                <div className="text-[0.7rem] text-ink-muted">{r.vision_cents == null ? "No rate set" : "Per vision sale"}</div>
+                <div className="text-[0.7rem] text-ink-muted">{r.vision_cents == null ? "No rate set"
+                  : `Per vision sale · family of ${r.dental_large_min}+ pays ${dollars(visionLarge(r))}`}</div>
               </div>
-              <div className="text-lg font-extrabold tabular-nums text-ink">{r.vision_cents == null ? "—" : dollars(r.vision_cents)}</div>
+              <div className="text-lg font-extrabold tabular-nums text-ink">{r.vision_cents == null ? "—"
+                : `${dollars(r.vision_cents)} / ${dollars(visionLarge(r))}`}</div>
             </div>
             <div className="rounded-xl border border-accent/20 bg-accent/5 px-3 py-2 text-[0.7rem] leading-relaxed text-ink-muted">
               <strong className="text-ink">How a deal pays.</strong> ACA at the agent’s tier + dental by household
-              + {dollars(r.ancillary_cents)} per ancillary. Pays approved sales logged from{" "}
+              + {dollars(r.ancillary_cents)} per ancillary{r.vision_cents != null && <> + vision by household</>}.
+              An admin can set a one-time amount on a single deal from an agent's Pay plan. Pays approved sales logged from{" "}
               <strong className="text-ink">{data.starts_on}</strong>; earlier sales keep their old per-agent rate.
             </div>
           </div>
@@ -1587,10 +1601,13 @@ function CompanyPayRules({ data, busy, onSave }: {
                    onChange={(e) => setDMin(e.target.value.replace(/\D/g, ""))} />
           </Field>
         </div>
+        <Field label="Ancillary — per sale">{moneyInput(anc, setAnc)}</Field>
         <div className="grid grid-cols-2 gap-3">
-          <Field label="Ancillary — per sale">{moneyInput(anc, setAnc)}</Field>
-          <Field label="Vision — per sale">
+          <Field label="Vision — small household">
             {moneyInput(visionOn ? vision : "", setVision, !visionOn)}
+          </Field>
+          <Field label={`Vision — family of ${dMin || 3}+`}>
+            {moneyInput(visionOn ? visionL : "", setVisionL, !visionOn)}
           </Field>
         </div>
         <label className="flex cursor-pointer items-center gap-2 text-xs font-semibold text-ink">
@@ -1717,8 +1734,9 @@ function PayPlanDrawer({ agent, busy, mutate, onClose }: {
                 <strong className="tabular-nums text-ink">{dollars(r.ancillary_cents)}</strong>
               </div>
               <div className="flex items-center justify-between px-3 py-2">
-                <span><strong className="text-ink">Vision</strong><span className="block text-ink-faint">{r.vision_cents == null ? "Not offered yet" : "Per vision sale"}</span></span>
-                <strong className="tabular-nums text-ink">{r.vision_cents == null ? "—" : dollars(r.vision_cents)}</strong>
+                <span><strong className="text-ink">Vision</strong><span className="block text-ink-faint">{r.vision_cents == null ? "Not offered yet"
+                  : `Family of ${r.dental_large_min}+ pays ${dollars(visionLarge(r))}, picked up from the sale`}</span></span>
+                <strong className="tabular-nums text-ink">{r.vision_cents == null ? "—" : `${dollars(r.vision_cents)} / ${dollars(visionLarge(r))}`}</strong>
               </div>
             </div>
           </Field>
@@ -1780,6 +1798,8 @@ function PayPlanDrawer({ agent, busy, mutate, onClose }: {
             </div>
           )}
 
+          <DealExceptions deals={plan.deals || []} busy={busy} mutate={mutate} onSaved={load} />
+
           <Field label="Tier history" plain>
             <div className="divide-y divide-hairline-soft overflow-hidden rounded-xl border border-hairline">
               {plan.history.map((h) => (
@@ -1797,6 +1817,100 @@ function PayPlanDrawer({ agent, busy, mutate, onClose }: {
         </>
       )}
     </Drawer>
+  );
+}
+
+function DealExceptions({ deals, busy, mutate, onSaved }: {
+  deals: DealPayLine[]; busy: boolean;
+  mutate: (fn: () => Promise<unknown>) => Promise<void>;
+  onSaved: () => void;
+}) {
+  const [open, setOpen] = useState<string | null>(null);
+  const [amount, setAmount] = useState("");
+  const [reason, setReason] = useState("");
+  const [showAll, setShowAll] = useState(false);
+  const special = deals.filter((d) => d.override_cents != null);
+  const list = showAll ? deals : deals.slice(0, 8);
+  const day = (iso: string) => new Date(iso).toLocaleDateString("en-US", { month: "short", day: "numeric" });
+  const edit = (d: DealPayLine) => {
+    setOpen(d.deal_id); setReason(d.override_reason || "");
+    setAmount(((d.override_cents ?? d.cents) / 100).toFixed(2));
+  };
+  const save = (id: string) => mutate(() => api(`/expenses/deals/${id}/pay-override`, {
+    method: "PUT", body: JSON.stringify({ cents: parseMoney(amount), reason: reason.trim() }),
+  })).then(() => { setOpen(null); onSaved(); });
+  const clear = (id: string) => mutate(() => api(`/expenses/deals/${id}/pay-override`, { method: "DELETE" }))
+    .then(() => { setOpen(null); onSaved(); });
+
+  return (
+    <Field label={`One-time deal exceptions${special.length ? ` · ${special.length} active` : ""}`} plain
+           hint="Pay ONE deal a different amount (e.g. an ancillary deal worth $70 instead of $20). The agent sees what the deal is worth in My Deals; the reason is only for admins. The deal still counts toward the ACA tier.">
+      {deals.length === 0 ? (
+        <div className="rounded-xl border border-dashed border-hairline px-3 py-3 text-xs text-ink-muted">
+          No approved deals in the last 60 days.
+        </div>
+      ) : (
+        <div className="divide-y divide-hairline-soft overflow-hidden rounded-xl border border-hairline text-xs">
+          {list.map((d) => {
+            const on = d.override_cents != null;
+            return (
+              <div key={d.deal_id} className={on ? "bg-amber-500/10" : ""}>
+                <div className="flex items-center justify-between gap-3 px-3 py-2">
+                  <span className="min-w-0">
+                    <strong className="text-ink">{d.customer_name || "Client"}</strong>
+                    <span className="block truncate text-ink-faint">
+                      {day(d.sold_at)} · {d.products.join(" + ") || "—"}{d.carrier ? ` · ${d.carrier}` : ""}
+                    </span>
+                    {on && (
+                      <span className="block text-amber-800 dark:text-amber-300">
+                        Exception · rules pay {dollars(d.rule_cents)} · {d.override_reason}
+                      </span>
+                    )}
+                  </span>
+                  <span className="flex shrink-0 items-center gap-2">
+                    <strong className={`tabular-nums ${on ? "text-amber-800 dark:text-amber-300" : "text-ink"}`}>{dollars(d.cents)}</strong>
+                    <button className={btnGhost} onClick={() => (open === d.deal_id ? setOpen(null) : edit(d))}>
+                      {on ? "Change" : "Set amount"}
+                    </button>
+                  </span>
+                </div>
+                {open === d.deal_id && (
+                  <div className="space-y-2 border-t border-hairline-soft px-3 py-3">
+                    <div className="grid grid-cols-[8rem_1fr] gap-2">
+                      <Field label="This deal pays">
+                        <div className="relative">
+                          <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-sm font-bold text-ink-faint">$</span>
+                          <input className={`${drawerCtl} pl-7 font-bold tabular-nums`} inputMode="decimal" placeholder="0.00"
+                                 value={amount} onChange={(e) => setAmount(numericInput(e.target.value))} />
+                        </div>
+                      </Field>
+                      <Field label="Reason" required>
+                        <input className={drawerCtl} placeholder="Required — e.g. $70, paid when the customer pays"
+                               value={reason} onChange={(e) => setReason(e.target.value)} />
+                      </Field>
+                    </div>
+                    <div className="flex justify-end gap-2">
+                      {on && <button className={btnGhost} disabled={busy} onClick={() => clear(d.deal_id)}>Back to rules ({dollars(d.rule_cents)})</button>}
+                      <button className={btnGhost} onClick={() => setOpen(null)}>Cancel</button>
+                      <button className={btnCls} disabled={busy || reason.trim().length < 3 || amount.trim() === ""}
+                              onClick={() => save(d.deal_id)}>
+                        {busy ? "Saving…" : "Save"}
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            );
+          })}
+          {deals.length > 8 && (
+            <button className="w-full px-3 py-2 text-center text-xs font-semibold text-accent hover:bg-black/5"
+                    onClick={() => setShowAll(!showAll)}>
+              {showAll ? "Show fewer" : `Show all ${deals.length} deals`}
+            </button>
+          )}
+        </div>
+      )}
+    </Field>
   );
 }
 
@@ -1836,6 +1950,13 @@ function auditDetail(r: AuditRow, nameOf: (id?: unknown) => string): ReactNode {
     if (r.action === "delete") return <><B>{nameOf(d.agent_id)}</B> — back to automatic (was Tier {String(d.tier)})</>;
     return <><B>{nameOf(d.agent_id)}</B> — ACA locked to <B>Tier {String(d.tier)}</B>{" "}
       {d.ends_on ? <>until {String(d.ends_on)}</> : <>with no end date</>} · {String(d.reason || "")}</>;
+  }
+
+  if (r.resource_type === "deal_pay_override") {
+    const who = <><B>{nameOf(d.agent_id)}</B>{d.customer ? <> · {String(d.customer)}</> : null}</>;
+    if (r.action === "delete") return <>{who} — deal back to the company rules (was {c(d.cents)})</>;
+    return <>{who} — deal pays <B>{c(d.cents)}</B>{d.before_cents != null && <> (was {c(d.before_cents)})</>}
+      {" "}· {String(d.reason || "")}</>;
   }
 
   if (d.kind === "agent_hours") {

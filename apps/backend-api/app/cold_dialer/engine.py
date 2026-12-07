@@ -560,10 +560,12 @@ def _caller_id(db: Session, tenant_id: str, state: str | None = None, avoid: str
 
 
 def _last_number(db: Session, lead: ColdLead) -> str | None:
-    """The number this lead was really dialed from last (not lines cut before ringing)."""
+    """The number this person was really dialed from last (not lines cut before ringing),
+    on any list — they keep hearing the same caller ID after a re-upload."""
     row = (
         db.query(VoiceCallAttempt.from_number)
-        .filter(VoiceCallAttempt.cold_lead_id == lead.id, VoiceCallAttempt.direction == "outbound",
+        .filter(VoiceCallAttempt.tenant_id == lead.tenant_id, VoiceCallAttempt.phone_number == lead.phone_number,
+                VoiceCallAttempt.cold_lead_id.isnot(None), VoiceCallAttempt.direction == "outbound",
                 VoiceCallAttempt.status != "CANCELLED", VoiceCallAttempt.from_number.isnot(None))
         .order_by(VoiceCallAttempt.created_at.desc())
         .first()
@@ -591,9 +593,11 @@ def caller_id_for(db: Session, tenant_id: str, lead: ColdLead, kind: str,
 
 
 def _recent_dials(db: Session, lead: ColdLead, now: datetime) -> list[datetime]:
-    """Our dials to this person in the last 24 hours (FL / OK limit)."""
+    """Our dials to this person in the last 24 hours (FL / OK limit) — by phone number,
+    so every list and dialer counts (a re-upload can't start the count over)."""
     return [t for (t,) in db.query(VoiceCallAttempt.created_at).filter(
-        VoiceCallAttempt.cold_lead_id == lead.id, VoiceCallAttempt.direction == "outbound",
+        VoiceCallAttempt.tenant_id == lead.tenant_id,
+        VoiceCallAttempt.phone_number == lead.phone_number, VoiceCallAttempt.direction == "outbound",
         VoiceCallAttempt.status != "CANCELLED", VoiceCallAttempt.created_at > now - timedelta(hours=24)).all()]
 
 
