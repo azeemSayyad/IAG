@@ -338,10 +338,11 @@ def agent_capacity(db: Session, tenant_id, s: ColdDialerSettings | None = None,
             live[att.agent_user_id] = att
     t = settings_dict(s)
     out = {"total": len(rows), "free": 0, "predial": 0, "on_call": 0, "wrapup": 0, "long_calls": [],
-           "agents": {}}    # user id -> free | predial | busy | wrapup (per-list pacing)
+           "agents": {}, "modes": {}}    # user id -> free | predial | busy | wrapup (per-list pacing)
     for agent, u in rows:
         call = live.get(agent.user_id)
         uid = str(agent.user_id)
+        out["modes"][uid] = agent.voice_mode or "yes"
         if call is not None:
             out["on_call"] += 1
             out["agents"][uid] = "busy"
@@ -362,6 +363,33 @@ def agent_capacity(db: Session, tenant_id, s: ColdDialerSettings | None = None,
             out["free"] += 1
             out["agents"][uid] = "free"
     return out
+
+
+def reserve_for_yes(db: Session, tenant_id, cap: dict) -> dict:
+    """YES replies first (owner, 2026-12-08): while the Auto dialer has YES leads to
+    dial or calls ringing, the "Both" agents it needs are not given Power Dialer lines
+    (free or pre-dial). Before this, a free "Both" agent got 1 YES call AND up to 3
+    cold lines in the same tick, a cold answer usually won the agent, and the YES
+    replies piled up in "Waiting to call". Auto-dialer-only free agents cover the
+    demand first; only the rest comes out of the "Both" agents."""
+    both = [u for u, k in cap["agents"].items()
+            if cap["modes"].get(u) == "both" and k in ("free", "predial")]
+    if not both:
+        return cap
+    from app.voice_dialer import service as vs
+
+    need = vs.yes_demand(db, tenant_id)
+    if need <= 0:
+        return cap
+    need -= sum(1 for a in vs._ready_agents(db, tenant_id, "yes") if (a.voice_mode or "yes") == "yes")
+    both.sort(key=lambda u: cap["agents"][u] != "free")      # free ones first
+    for u in both:
+        if need <= 0:
+            break
+        cap[cap["agents"][u]] -= 1          # "free" or "predial" count
+        cap["agents"][u] = "busy"
+        need -= 1
+    return cap
 
 
 # ---- agents per list (Stan, 2026-11-30: Medicare agents -> Medicare lists, ACA -> ACA) ----
@@ -473,7 +501,7 @@ def _tick(db: Session, tenant_id: str) -> list[dict]:
         db.commit()
         return events
 
-    cap = agent_capacity(db, tenant_id, s)
+    cap = reserve_for_yes(db, tenant_id, agent_capacity(db, tenant_id, s))
     ratio = schedule.effective_ratio(s.lines_per_agent, worst_abandon_pct(db, tenant_id), bool(s.auto_adjust))
     target = schedule.lines_target(cap["free"], ratio, waiting, inbound_waiting, s.max_lines, cap["predial"])
     flying = cold_in_flight(db, tenant_id)

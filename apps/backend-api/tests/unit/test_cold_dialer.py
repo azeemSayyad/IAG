@@ -795,6 +795,74 @@ def test_texting_caller_waiting_for_both_agents_stops_cold_dialing(env):
     assert env.dialed == []
 
 
+def _yes_lead(env, monkeypatch, phone="+13055550777"):
+    """A YES reply waiting for the Auto dialer (READY_TO_CALL, due now)."""
+    from app.models.sms import SmsLead
+    from app.voice_dialer import service as vs
+
+    from app.sms_queue.services import queue_service as qs
+
+    monkeypatch.setattr(vs, "_now", lambda: env.clock["now"])
+    monkeypatch.setattr(qs, "reap_stale_agents", lambda db, t: (0, []))   # test clock isn't today
+    monkeypatch.setattr(vs, "collect_recordings", lambda db, t: None)
+    ys = vs.get_settings(env.db, env.tenant)
+    ys.enabled = True
+    lead = SmsLead(tenant_id=env.tenant, phone_number=phone, customer_name="Yes Lead", source="REPLY",
+                   priority="HOT", status="READY_TO_CALL", message_count=0, yes_at=env.clock["now"],
+                   details={"fields": [["State", "NY"]]})
+    env.db.add(lead)
+    env.db.flush()
+    return lead
+
+
+def test_yes_reply_waiting_keeps_both_agent_off_power_dialer(env, monkeypatch):
+    """Owner, 2026-12-08: YES replies piled up in "Waiting to call" while the Power
+    Dialer kept dialing — the "Both" agent's lines went to cold calls."""
+    from app.voice_dialer import service as vs
+
+    env.agent("Bo", mode="both")
+    env.upload(4)
+    _yes_lead(env, monkeypatch)
+    assert vs.yes_demand(env.db, env.tenant) == 1
+    vs.tick(env.db, env.tenant)                      # YES first, then the Power Dialer
+    assert env.dialed == ["13055550777"]             # only the YES reply was dialed
+    assert _cold_atts(env) == []
+
+
+def test_both_agent_back_on_power_dialer_once_no_yes_reply_waits(env, monkeypatch):
+    from app.voice_dialer import service as vs
+
+    env.agent("Bo", mode="both")
+    env.upload(4)
+    lead = _yes_lead(env, monkeypatch)
+    lead.status = "DISPOSITIONED"                    # nothing left for the Auto dialer
+    env.db.flush()
+    assert vs.yes_demand(env.db, env.tenant) == 0
+    vs.tick(env.db, env.tenant)
+    assert len(_cold_atts(env)) == 2                 # 1 agent x 2 lines, as before
+
+
+def test_auto_dialer_only_agent_covers_yes_so_both_agent_keeps_dialing_cold(env, monkeypatch):
+    env.agent("Yoli", mode="yes")
+    env.agent("Bo", mode="both")
+    env.upload(4)
+    _yes_lead(env, monkeypatch)
+    env.engine.tick(env.db, env.tenant)
+    assert len(_cold_atts(env)) == 2                 # Yoli takes the YES reply, Bo stays on cold
+
+
+def test_cold_caller_on_hold_does_not_stop_the_yes_dialer(env, monkeypatch):
+    from app.voice_dialer import service as vs
+
+    held = _hold_one(env)                            # a Power Dialer answer waiting on hold
+    assert held.status == "HOLDING"
+    env.agent("Yoli", mode="yes")
+    _yes_lead(env, monkeypatch)
+    env.dialed.clear()
+    vs._tick(env.db, env.tenant)
+    assert env.dialed == ["13055550777"]
+
+
 def test_rule16_yes_dialer_answer_before_cold_callbacks_and_answers(env):
     from app.models.sms import VoiceCallAttempt
     from app.voice_dialer import inbound

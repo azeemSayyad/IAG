@@ -896,10 +896,13 @@ def _tick(db: Session, tenant_id) -> list[dict]:
         db.commit()
         return events
     flying = _in_flight(db, tenant_id)
-    held = inbound.holding(db, tenant_id)
+    # Nobody new is dialed while a texting caller / YES answer waits on hold. A Power
+    # Dialer answer on hold does NOT stop us: YES replies come first (rule 16), and
+    # with the Power Dialer's one allowed waiting caller it used to block us most of the day.
+    held = [h for h in inbound.holding(db, tenant_id) if not h.cold_lead_id]
     if held:
         db.commit()
-        return events  # nobody new is dialed while a caller waits on hold
+        return events
     # One call per free agent on the line — never more calls than agents to take
     # them — and never more than the calls-per-second limit in one go.
     capacity = min(len(_ready_agents(db, tenant_id, "yes")) - len(flying), MAX_CALLS_PER_TICK)
@@ -987,6 +990,40 @@ def _tick(db: Session, tenant_id) -> list[dict]:
     if started:
         events.append(_evt("tenant", tenant_id, "voice:dialer_updated", {"reason": "dialing", "started": started}))
     return events
+
+
+def yes_demand(db: Session, tenant_id, most: int = 20) -> int:
+    """How many agents the Auto dialer wants right now: its calls still ringing plus
+    YES leads it would dial this minute if it had an agent (due, inside their calling
+    hours). The Power Dialer keeps this many "Both" agents free for it, so a YES
+    reply is never left waiting while cold lines ring (owner, 2026-12-08). Capped at
+    `most` — it only has to cover the agents on the line."""
+    s = get_settings(db, tenant_id)
+    if not s.enabled or not telnyx.available():
+        return 0
+    n = len(_in_flight(db, tenant_id))
+    if n >= most:
+        return n
+    now = _now()
+    for lead in (
+        db.query(SmsLead)
+        .filter(
+            SmsLead.tenant_id == tenant_id,
+            SmsLead.status == "READY_TO_CALL",
+            (SmsLead.next_dial_at.is_(None)) | (SmsLead.next_dial_at <= now),
+        )
+        .order_by(SmsLead.yes_at.asc().nullsfirst(), SmsLead.created_at.asc())
+        .limit(60)
+        .all()
+    ):
+        phone = replies.normalize_phone(lead.phone_number)
+        if not phone:
+            continue
+        if replies.is_test_number(phone) or _window_ok(now, lead_state(db, lead), s, tenant_id):
+            n += 1
+            if n >= most:
+                break
+    return n
 
 
 def _reclaim_offers(db: Session, tenant_id) -> list[dict]:

@@ -217,6 +217,11 @@ Manager on the Dialer when an admin put them on Power Dialer (or Both). Rules li
   hold: 1 waiting → 1 line, 2 → none and ringing cold lines hung up (that dial is given
   back); anyone who rang US waiting → no dialing. A 3rd answer in a race hears a short
   sorry (abandoned).
+- **YES replies first** (owner, 2026-12-08: YES leads piled up in "Waiting to call"):
+  `engine.reserve_for_yes` keeps as many "Both" agents off cold lines (free + pre-dial) as
+  `voice_dialer.service.yes_demand` (YES calls ringing + due, in-hours READY_TO_CALL leads)
+  needs beyond the Auto-dialer-only free agents. A Power Dialer answer on hold no longer
+  stops the YES dialer (only texting / YES callers on hold do).
 - **Per person:** 3 dials in a row (3 s apart, same caller ID) = one attempt, once a
   day, each day an hour of THEIR day not tried before; 9 am–8 pm client time (all
   zones of the state) → **11 hourly slots**, not 12 (8 pm can't be dialed) → recycle
