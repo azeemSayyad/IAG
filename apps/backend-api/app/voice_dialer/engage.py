@@ -34,7 +34,7 @@ import logging
 import threading
 import time
 import uuid
-from datetime import datetime
+from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 
 import httpx
@@ -285,9 +285,12 @@ def record(raw: dict) -> dict | None:
     direction = str(raw.get("messageDirection") or "").upper()
     if direction not in ("INBOUND", "OUTBOUND"):
         return None
+    # messageDateTime comes WITHOUT a zone and is UTC (seen live 2026-12-08: a text sent
+    # 14:01 Eastern came back as "…T19:01:05"), although fromTime/toTime are Eastern.
     at = None
     try:
-        at = datetime.fromisoformat(str(raw.get("messageDateTime"))).replace(tzinfo=ET)
+        at = datetime.fromisoformat(str(raw.get("messageDateTime")))
+        at = (at if at.tzinfo else at.replace(tzinfo=timezone.utc)).astimezone(ET)
     except (TypeError, ValueError):
         pass
     return {

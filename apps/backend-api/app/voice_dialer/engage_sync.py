@@ -116,7 +116,8 @@ def poll(db: Session) -> dict:
     if len(rows) >= engage.LIST_MAX_ROWS:
         newest = max((r["at"] for r in rows if r["at"]), default=None)
         logger.warning("engage poll: %s rows (their max) — continuing from %s", len(rows), newest)
-        _set_cursor(newest if newest and newest > start else end)
+        # Never past `end`: a wrong clock on a row would otherwise skip real replies.
+        _set_cursor(min(newest, end) if newest and newest > start else end)
     else:
         _set_cursor(end)
     return out

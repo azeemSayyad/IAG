@@ -210,9 +210,11 @@ def test_calls_never_use_an_engage_number_as_caller_id(setup):
 def test_list_rows_are_normalized():
     rec = engage.record({"messageId": 5, "fromNumber": "+13055550101", "toNumber": "+19123943432",
                          "messageTextContent": "Yes", "messageStatus": "RECEIVED_UNREAD",
-                         "messageDirection": "INBOUND", "messageDateTime": "2026-12-04T10:15:30"})
+                         "messageDirection": "INBOUND", "messageDateTime": "2026-12-08T19:06:12"})
     assert (rec["id"], rec["direction"], rec["text"]) == ("ec-5", "IN", "Yes")
-    assert rec["at"].tzinfo is not None and rec["at"].hour == 10
+    # Engage sends UTC without a zone: 19:06 UTC = 14:06 Eastern (live, 2026-12-08)
+    assert rec["at"] == datetime(2026, 12, 8, 14, 6, 12, tzinfo=engage.ET)
+    assert rec["at"].utcoffset() == timedelta(hours=-5)
     assert engage.record({"messageId": 6, "messageDirection": "OUTBOUND",
                           "messageStatus": "SENT_DELIVERED"})["status"] == "delivered"
     assert engage.record({"messageId": 7, "messageDirection": "OUTBOUND",

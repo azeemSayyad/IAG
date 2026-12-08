@@ -171,7 +171,8 @@ call `telnyx.send_sms` / `engage.send_sms` directly.
 - **No webhook**: replies + delivery reports come from `engage_sync.poll` (Celery beat
   `engage-sms-poll`, 60 s — LIST_SMS allows 1/min) into the same `service.on_inbound_sms` /
   `campaigns.apply_status` the Telnyx webhooks use; overlapping windows, de-duplicated by id.
-  LIST_SMS takes a time of day only (same Eastern day) and ≤ 500 rows.
+  LIST_SMS takes a time of day only (same Eastern day) and ≤ 500 rows; the `messageDateTime` it
+  returns is UTC without a zone (seen live 2026-12-08) — `engage.record` converts it.
 - Without a token, outside production: simulator (`+15550000001`). Tests: `tests/unit/test_engage_sms.py`,
   `test_hs_text_campaigns.py::test_switch_to_engage_mid_conversation`.
 
