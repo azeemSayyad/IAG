@@ -7,8 +7,10 @@ campaigns, HealthSherpa campaigns, the inbox — sends through send() here.
 The rules:
   * A NUMBER belongs to one provider (ENGAGE_SMS_FROM_NUMBERS = Engage Cloud,
     everything else = Telnyx, as before). A text always goes out through the
-    provider that owns its from-number, so a client keeps hearing from the
-    number they know even after the switch is flipped.
+    provider that owns its from-number. A client keeps the number they know while
+    it belongs to the switched-on provider (an Engage number is kept either way);
+    on Engage, a client who knew a Telnyx number gets an Engage one — Telnyx
+    disabled our account (2026-12-09).
   * The switch (Settings → Texting, voice_dialer_settings.texting_provider)
     only chooses the numbers for NEW conversations: senders().
   * No silent fallback: switched to a provider that isn't set up -> senders()
@@ -79,12 +81,14 @@ def provider_ready(provider: str) -> bool:
 
 
 def can_send_from(number: str | None) -> bool:
-    """True when `number` is one of ours and its provider can send right now —
-    so a client's known number is kept (sticky sender) across the switch."""
+    """True when a client's known number may still be used although it isn't one of
+    the switched-on provider's numbers. Only Engage numbers qualify: Telnyx disabled
+    our account (Stan, 2026-12-09), so once texting is on Engage a client who last
+    heard from a Telnyx number moves to an Engage number (same state when we have one).
+    The callers keep a known number of the active provider first (`known in numbers`)."""
     if not number:
         return False
-    p = provider_for(number)
-    return number in provider_numbers(p) and (p != ENGAGE or engage.available())
+    return provider_for(number) == ENGAGE and engage.available() and number in engage.senders()
 
 
 # ---- The switch -------------------------------------------------------------------------

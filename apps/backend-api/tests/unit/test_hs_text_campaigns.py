@@ -1022,9 +1022,9 @@ def test_wrong_phone_and_no_email_is_skipped(env):
 # ---------------------------------------------------------------- Engage Cloud switch
 
 def test_switch_to_engage_mid_conversation(env, monkeypatch):
-    """Stan, 2026-12-01: texting moves to Engage Cloud, Telnyx keeps calls. A client
-    already talking on a Telnyx number keeps that number after the switch; new
-    clients get an Engage number; Engage replies arrive by the poll and go through
+    """Stan, 2026-12-01: texting moves to Engage Cloud. Telnyx disabled our account
+    (2026-12-09), so a client already talking on a Telnyx number continues on an
+    Engage number after the switch; new clients get an Engage number; Engage replies arrive by the poll and go through
     the very same HealthSherpa flow; a rate-limited send waits for the next tick."""
     import httpx
 
@@ -1056,10 +1056,11 @@ def test_switch_to_engage_mid_conversation(env, monkeypatch):
     sms_gateway.set_active(env.db, env.tenant, "engage", env.stan.id)
     assert sms_gateway.active(env.db, env.tenant) == "engage"
 
-    # Ana texted us on Telnyx before the switch: her follow-up stays on her Telnyx number.
+    # Ana texted us on Telnyx before the switch: her follow-up goes out from the Engage number.
     n = len(env.sent)
     _reply(env, "+13055550101", "yes")
-    assert env.sent[n]["from"] == "+15550001111" and not posted
+    assert len(env.sent) == n and posted and posted[-1]["fromNumber"] == "+19125550001"
+    assert posted[-1]["toNumber"] == "+13055550101"
 
     # A NEW client after the switch is texted from the Engage number.
     c2 = hc.create(env.db, env.tenant, env.stan, name="After switch", template="Hi {name}, reply YES",

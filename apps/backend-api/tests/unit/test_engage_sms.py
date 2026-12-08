@@ -155,13 +155,18 @@ def test_errors_from_both_providers_become_one_error_type(setup):
     assert e.value.retryable and e.value.provider == "engage"
 
 
-def test_switch_picks_new_numbers_but_known_numbers_stay(setup):
+def test_switch_to_engage_moves_telnyx_clients_to_engage_numbers(setup):
     setup.monkeypatch.setattr(sms_gateway, "active", lambda db, tid: "engage")
     pool = sms_gateway.senders(None, "t")
     assert pool == ["+19123943432", "+19125204849"]
-    # A client who already knows a Telnyx number keeps it after the switch…
-    assert campaigns.sender_for("+13055550101", pool, known="+15615550100") == "+15615550100"
-    # …a new client gets an Engage number.
+    # Telnyx disabled our account (2026-12-09): a client who knew a Telnyx number moves to Engage…
+    assert sms_gateway.can_send_from("+15615550100") is False
+    assert campaigns.sender_for("+13055550101", pool, known="+15615550100") in pool
+    # …one who knows an Engage number keeps it…
+    assert campaigns.sender_for("+13055550101", pool, known="+19125204849") == "+19125204849"
+    # …and while texting is on Telnyx, an Engage number a client knows is still kept.
+    assert campaigns.sender_for("+13055550101", ["+15615550100"], known="+19125204849") == "+19125204849"
+    # A new client gets an Engage number.
     assert campaigns.sender_for("+13055550101", pool) in pool
     # A known number that is no longer ours is not kept.
     assert campaigns.sender_for("+13055550101", pool, known="+17775550000") in pool
