@@ -148,18 +148,19 @@ def anyone_taking_calls(db: Session, tenant_id, mode: str | None = None, exact: 
             active_user_clause(),
         )
     )
-    if mode:
+    if mode == "yes" and not exact:
+        pass        # every dialer agent takes YES calls (service.takes)
+    elif mode:
         modes = (mode,) if exact or mode == "both" else (mode, "both")
         q = q.filter(SmsQueueAgent.voice_mode.in_(modes))
     return q.first() is not None
 
 
 def agent_mode(db: Session, att: VoiceCallAttempt) -> str | None:
-    """Which agents may take this call. Agents choose in Lead Manager:
-    Auto dialer ("yes") takes texting callers, Cold calls ("cold") takes cold
-    answers and callbacks from people we cold-called. Someone who rang US is
-    never stranded: if nobody in their pool is taking calls, either pool will do
-    (None). A cold-dialer answer only ever goes to cold agents."""
+    """Which agents may take this call. Texting callers / YES answers ("yes") go to
+    any dialer agent; Power Dialer answers and callbacks from people we cold-called
+    ("cold") to Power Dialer / Both agents. Someone who rang US is never stranded:
+    if nobody in their pool is taking calls, either pool will do (None)."""
     mode = "cold" if att.cold_lead_id else "yes"
     if att.direction == "outbound":
         return mode

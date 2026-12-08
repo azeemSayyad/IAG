@@ -198,8 +198,10 @@ def live_states(db: Session, tenant_id, users: list[User]) -> dict:
         if a is None or a.status in ("OFFLINE", "NOT_WORKING"):
             out[u.id] = {**base, "state": "offline", "label": "Offline", "since": None}
             continue
-        b = breaks.get(u.id)
-        if b is not None or a.status == "AWAY":
+        # Only AWAY is a break: an open break row on an agent who is working again is a
+        # leftover (the dialer never gives an AWAY agent a call) — Stan, 2026-12-09.
+        b = breaks.get(u.id) if a.status == "AWAY" else None
+        if a.status == "AWAY":
             out[u.id] = {**base, "state": "break", "label": "On break" if b else "Away",
                          "since": _iso(b.started_at if b else a.updated_at),
                          "reason": b.reason if b else None}

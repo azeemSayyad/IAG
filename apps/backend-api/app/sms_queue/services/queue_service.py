@@ -336,6 +336,7 @@ def _try_assign(db: Session, tenant_id: str, exclude_user_id: str | None = None)
 
 def join(db: Session, tenant_id: str, user_id: str) -> tuple[dict, list[dict]]:
     agent = _get_or_create_agent(db, tenant_id, user_id)
+    close_break(db, tenant_id, user_id)
     agent.status = "AVAILABLE"
     agent.voice_ready = False  # "SMS leads" mode: pool only, no dialer calls
     agent.last_active_at = _now()
@@ -373,6 +374,7 @@ def _release_held_leads(db: Session, tenant_id: str, user_id: str) -> int:
 def leave(db: Session, tenant_id: str, user_id: str) -> tuple[dict, list[dict]]:
     agent = _get_or_create_agent(db, tenant_id, user_id)
     _release_held_leads(db, tenant_id, user_id)
+    close_break(db, tenant_id, user_id)
     agent.current_lead_id = None
     agent.status = "OFFLINE"
     agent.voice_ready = False  # next shift starts on the pool only
@@ -393,6 +395,15 @@ def _open_break(db: Session, tenant_id: str, user_id: str) -> SmsAgentBreak | No
         .order_by(SmsAgentBreak.started_at.desc())
         .first()
     )
+
+
+def close_break(db: Session, tenant_id: str, user_id: str) -> None:
+    """End an open break. Every way back to work or offline calls this — a break
+    left open (went Offline / joined again while on break) showed "On break · 18h"
+    on the Agents page for an agent taking calls (Stan, 2026-12-09)."""
+    brk = _open_break(db, tenant_id, user_id)
+    if brk is not None:
+        brk.ended_at = _now()
 
 
 def start_break(db: Session, tenant_id: str, user_id: str, reason: str) -> tuple[dict, list[dict]]:
@@ -873,6 +884,17 @@ def reap_stale_agents(db: Session, tenant_id: str, stale_seconds: int = STALE_AG
     except Exception:
         wrapping = set()
     stale = [a for a in stale if str(a.user_id) not in wrapping]
+    # A break left open while the agent is working again (or offline) — close it, so the
+    # Agents page and break time stop counting it (Stan, 2026-12-09).
+    for brk in (
+        db.query(SmsAgentBreak)
+        .join(SmsQueueAgent, (SmsQueueAgent.user_id == SmsAgentBreak.user_id)
+              & (SmsQueueAgent.tenant_id == SmsAgentBreak.tenant_id))
+        .filter(SmsAgentBreak.tenant_id == tenant_id, SmsAgentBreak.ended_at.is_(None),
+                SmsQueueAgent.status != "AWAY")
+        .all()
+    ):
+        brk.ended_at = _now()
     events: list[dict] = []
     reaped = 0
     for agent in stale:

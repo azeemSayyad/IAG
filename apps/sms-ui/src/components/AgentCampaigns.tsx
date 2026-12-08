@@ -14,7 +14,7 @@ type Row = {
 
 const OPTIONS: [VoiceMode, string, string][] = [
   ["yes", "Auto dialer", "People who replied YES to our texts"],
-  ["cold", "Power Dialer", "Lists we never texted"],
+  ["cold", "Power Dialer", "Lists we never texted — a waiting YES reply still comes first"],
   ["both", "Both", "YES replies first, Power Dialer too"],
 ];
 

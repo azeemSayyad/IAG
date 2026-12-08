@@ -181,6 +181,9 @@ Working a pool lead / Listening in; **portal page** + last seen; and stats for a
 week / month / custom, Eastern, `voice_dialer.service.period_bounds`): calls (dialer + manual), talked, talk
 time, sales logged (households) / calls marked Sale, appointments, break time, ≈ finishing time, leads taken.
 Click = drawer with their calls (recordings) and breaks.
+- **On break = status AWAY only** (Stan, 2026-12-09: "On break · 18h" on agents taking calls). `qs.leave`,
+  `join` and `set_ready` from Offline end an open break (`qs.close_break`); the reaper (every dialer tick)
+  closes any open break whose agent isn't AWAY.
 - **Presence:** `apps/frontendall/presence.js` POSTs `/presence` (path + hash, title, visible) on load,
   hashchange, tab show/hide, every 30 s while visible → `user_presence` (one row per user; a background tab
   doesn't overwrite a fresh visible one). Older than 2 min = "not on the portal". Loaded by `prefs-extras.js`
@@ -217,11 +220,13 @@ Manager on the Dialer when an admin put them on Power Dialer (or Both). Rules li
   hold: 1 waiting → 1 line, 2 → none and ringing cold lines hung up (that dial is given
   back); anyone who rang US waiting → no dialing. A 3rd answer in a race hears a short
   sorry (abandoned).
-- **YES replies first** (owner, 2026-12-08: YES leads piled up in "Waiting to call"):
-  `engine.reserve_for_yes` keeps as many "Both" agents off cold lines (free + pre-dial) as
-  `voice_dialer.service.yes_demand` (YES calls ringing + due, in-hours READY_TO_CALL leads)
-  needs beyond the Auto-dialer-only free agents. A Power Dialer answer on hold no longer
-  stops the YES dialer (only texting / YES callers on hold do).
+- **YES replies first** (Stan, 2026-12-08/09: YES leads sat "Ready now · Next free agent" while
+  the Power Dialer dialed): **every dialer agent takes YES calls**, Power-Dialer-only ones too
+  (`service.takes`; claim order `_MODE_RANK`: Auto-only, Both, Power Dialer; cold calls still never
+  go to Auto-only agents). `engine.reserve_for_yes` keeps as many Power Dialer agents off cold lines
+  (free + pre-dial) as `service.yes_demand` (YES calls ringing + due, in-hours READY_TO_CALL leads)
+  needs beyond the free Auto-only agents; a texting caller on hold always pauses cold dialing. A
+  Power Dialer answer on hold doesn't stop the YES dialer.
 - **Per person:** 3 dials in a row (3 s apart, same caller ID) = one attempt, once a
   day, each day an hour of THEIR day not tried before; 9 am–8 pm client time (all
   zones of the state) → **11 hourly slots**, not 12 (8 pm can't be dialed) → recycle

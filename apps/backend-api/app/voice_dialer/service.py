@@ -622,22 +622,30 @@ VOICE_MODES = ("yes", "cold", "both")
 
 
 def takes(agent_mode: str | None, wanted: str | None) -> bool:
-    """Does an agent who chose `agent_mode` in Lead Manager take `wanted` calls?
-    "both" (Both calls) takes YES-reply AND cold calls."""
+    """Does an agent who chose `agent_mode` take `wanted` calls?
+    "both" takes YES-reply AND cold calls. YES replies go to EVERY dialer agent,
+    Power Dialer ones too (Stan, 2026-12-09: "these calls have priority, the dialer
+    should stop to call these as soon as they come in"); cold calls never go to an
+    Auto-dialer-only agent."""
     m = agent_mode or "yes"
-    return wanted is None or m == wanted or m == "both"
+    return wanted is None or wanted == "yes" or m == wanted or m == "both"
+
+
+# Who gets a call first: agents who chose ONLY that kind, then "both", then (YES calls
+# only) Power Dialer agents — so the Power Dialer loses as few agents as possible.
+_MODE_RANK = {"yes": {"yes": 0, "both": 1, "cold": 2}, "cold": {"cold": 0, "both": 1, "yes": 2}}
 
 
 def _ready_agents(db: Session, tenant_id, mode: str | None = None) -> list[SmsQueueAgent]:
     """AVAILABLE, holding nothing, Ready for calls with the headset line open —
-    longest-idle first. mode: only agents who take "yes" (Auto dialer) or
-    "cold" (Cold calls) calls — "both" agents take either; None = anyone.
-    With a mode, agents who chose ONLY that kind come first, so a "both" agent
-    stays free for texting calls as long as possible (Dialer Logic rule 16)."""
+    longest-idle first. mode: only agents who take "yes" (YES reply — every dialer
+    agent, see takes()) or "cold" (Power Dialer) calls; None = anyone. With a mode,
+    agents who chose ONLY that kind come first (_MODE_RANK)."""
     agents = [a for a in qs._available_agents(db, tenant_id)
               if a.voice_leg_uuid and a.voice_ready and takes(a.voice_mode, mode)]
     if mode is not None:
-        agents.sort(key=lambda a: (a.voice_mode or "yes") == "both")   # stable: longest-idle kept within each
+        rank = _MODE_RANK[mode]
+        agents.sort(key=lambda a: rank.get(a.voice_mode or "yes", 1))   # stable: longest-idle kept within each
     return agents
 
 
@@ -995,8 +1003,8 @@ def _tick(db: Session, tenant_id) -> list[dict]:
 def yes_demand(db: Session, tenant_id, most: int = 20) -> int:
     """How many agents the Auto dialer wants right now: its calls still ringing plus
     YES leads it would dial this minute if it had an agent (due, inside their calling
-    hours). The Power Dialer keeps this many "Both" agents free for it, so a YES
-    reply is never left waiting while cold lines ring (owner, 2026-12-08). Capped at
+    hours). The Power Dialer keeps this many of its agents free for it, so a YES
+    reply is never left waiting while cold lines ring (owner, 2026-12-08/09). Capped at
     `most` — it only has to cover the agents on the line."""
     s = get_settings(db, tenant_id)
     if not s.enabled or not telnyx.available():
@@ -1826,6 +1834,7 @@ def set_ready(db: Session, tenant_id, user_id: str, on: bool, mode: str | None =
     events: list[dict] = []
     if on:
         if agent.status == "OFFLINE":
+            qs.close_break(db, str(tenant_id), str(user_id))
             agent.status = "AVAILABLE"
             agent.last_active_at = _now()
             agent.consecutive_misses = 0

@@ -584,27 +584,32 @@ def test_auto_dialer_agents_never_get_cold_calls(env):
     assert att.status == "HOLDING"                # the free Auto dialer agent is NOT used
 
 
-def test_cold_agents_never_get_yes_calls(env):
+def test_power_dialer_agents_take_yes_calls_after_auto_and_both(env):
+    """Stan, 2026-12-09: YES replies have priority over the Power Dialer — any dialer
+    agent takes them, Auto-dialer-only agents first, then Both, then Power Dialer."""
     from app.voice_dialer import service as vs
 
-    env.agent("Cora")                             # chose Cold calls
-    assert vs._ready_agents(env.db, env.tenant, "yes") == []
+    cora, _ = env.agent("Cora")                   # Power Dialer, longest idle
+    bo, _ = env.agent("Bo", mode="both")
     yoli, _ = env.agent("Yoli", mode="yes")
-    assert [str(a.user_id) for a in vs._ready_agents(env.db, env.tenant, "yes")] == [str(yoli.id)]
+    assert [str(a.user_id) for a in vs._ready_agents(env.db, env.tenant, "yes")] == \
+        [str(yoli.id), str(bo.id), str(cora.id)]
+    assert [str(a.user_id) for a in vs._ready_agents(env.db, env.tenant, "cold")] == \
+        [str(cora.id), str(bo.id)]               # cold calls still never go to Yoli
 
 
-def test_texting_caller_waiting_for_auto_dialer_agents_doesnt_stop_cold_dialing(env):
+def test_texting_caller_waiting_stops_cold_dialing(env):
     from app.models.sms import VoiceCallAttempt
 
-    env.agent("Cora")
+    env.agent("Cora", status="ON_CALL")
     env.agent("Yoli", mode="yes", status="ON_CALL")
     env.db.add(VoiceCallAttempt(tenant_id=env.tenant, phone_number="+13055550009", direction="inbound",
                                 status="HOLDING", answered_at=env.clock["now"]))
     env.db.flush()
-    assert env.engine.waiting_counts(env.db, env.tenant) == (0, 0)
+    assert env.engine.waiting_counts(env.db, env.tenant) == (1, 1)
     env.upload(2)
     env.engine.tick(env.db, env.tenant)
-    assert env.dialed                              # cold agents keep working their lists
+    assert env.dialed == []                        # the texting caller gets the next agent
 
 
 # ---- rules 5-10, stricter checks -----------------------------------------------------------------
@@ -849,6 +854,22 @@ def test_auto_dialer_only_agent_covers_yes_so_both_agent_keeps_dialing_cold(env,
     _yes_lead(env, monkeypatch)
     env.engine.tick(env.db, env.tenant)
     assert len(_cold_atts(env)) == 2                 # Yoli takes the YES reply, Bo stays on cold
+
+
+def test_yes_reply_is_dialed_for_a_power_dialer_only_agent(env, monkeypatch):
+    """Stan's screenshot 2026-12-09: YES leads "Ready now · Next free agent" while the
+    Power Dialer kept dialing — the agents on the floor were on Power Dialer only."""
+    from app.voice_dialer import service as vs
+
+    cora, _ = env.agent("Cora")                   # Power Dialer only
+    env.upload(4)
+    _yes_lead(env, monkeypatch)
+    vs.tick(env.db, env.tenant)
+    assert env.dialed == ["13055550777"]          # the YES reply, no cold lines
+    assert _cold_atts(env) == []
+    att = vs._in_flight(env.db, env.tenant)[0]
+    vs.connect_human(env.db, att)
+    assert str(att.agent_user_id) == str(cora.id)
 
 
 def test_cold_caller_on_hold_does_not_stop_the_yes_dialer(env, monkeypatch):

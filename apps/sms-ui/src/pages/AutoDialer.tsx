@@ -1339,7 +1339,7 @@ export default function AutoDialer() {
                       {a.name}
                       {a.mode === "cold" && a.state !== "pool_only" && (
                         <span className="ml-2 rounded-full bg-pending/12 px-2 py-0.5 text-[11px] font-semibold text-pending"
-                          title="Put on Power Dialer by an admin — gets no YES-reply calls">Power Dialer</span>
+                          title="Put on Power Dialer by an admin — a waiting YES reply still comes first">Power Dialer</span>
                       )}
                       {a.mode === "both" && a.state !== "pool_only" && (
                         <span className="ml-2 rounded-full bg-success/12 px-2 py-0.5 text-[11px] font-semibold text-success"

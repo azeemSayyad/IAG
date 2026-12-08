@@ -268,11 +268,9 @@ def waiting_counts(db: Session, tenant_id) -> tuple[int, int]:
         .group_by(VoiceCallAttempt.direction, VoiceCallAttempt.cold_lead_id.isnot(None))
         .all()
     )
+    # A texting caller / YES answer on hold wants the same agents (every dialer agent
+    # takes YES calls, Stan 2026-12-09) -> cold dialing waits for them.
     texting = sum(n for d, is_cold, n in rows if not is_cold)
-    if texting and inbound.anyone_taking_calls(db, tenant_id, "yes", exact=True) \
-            and not inbound.anyone_taking_calls(db, tenant_id, "both"):
-        texting = 0     # only Auto-dialer-only agents will take them; with "Both calls" agents on
-                        # the line, a waiting texting caller wants the SAME agents -> cold waits (rule 16)
     cold_out = sum(n for d, is_cold, n in rows if is_cold and d == "outbound")
     cold_in = sum(n for d, is_cold, n in rows if is_cold and d == "inbound")
     return cold_out + cold_in + texting, cold_in + texting
@@ -366,14 +364,13 @@ def agent_capacity(db: Session, tenant_id, s: ColdDialerSettings | None = None,
 
 
 def reserve_for_yes(db: Session, tenant_id, cap: dict) -> dict:
-    """YES replies first (owner, 2026-12-08): while the Auto dialer has YES leads to
-    dial or calls ringing, the "Both" agents it needs are not given Power Dialer lines
-    (free or pre-dial). Before this, a free "Both" agent got 1 YES call AND up to 3
-    cold lines in the same tick, a cold answer usually won the agent, and the YES
-    replies piled up in "Waiting to call". Auto-dialer-only free agents cover the
-    demand first; only the rest comes out of the "Both" agents."""
-    both = [u for u, k in cap["agents"].items()
-            if cap["modes"].get(u) == "both" and k in ("free", "predial")]
+    """YES replies first (owner, 2026-12-08/09): while the Auto dialer has YES leads to
+    dial or calls ringing, the Power Dialer agents it needs are not given cold lines
+    (free or pre-dial). Before this a free agent got 1 YES call AND up to 3 cold lines
+    in the same tick, a cold answer usually won the agent, and the YES replies piled up
+    in "Waiting to call". Auto-dialer-only free agents cover the demand first, then
+    "Both" agents, then Power-Dialer-only ones (the order service._MODE_RANK claims)."""
+    both = [u for u, k in cap["agents"].items() if k in ("free", "predial")]
     if not both:
         return cap
     from app.voice_dialer import service as vs
@@ -382,7 +379,7 @@ def reserve_for_yes(db: Session, tenant_id, cap: dict) -> dict:
     if need <= 0:
         return cap
     need -= sum(1 for a in vs._ready_agents(db, tenant_id, "yes") if (a.voice_mode or "yes") == "yes")
-    both.sort(key=lambda u: cap["agents"][u] != "free")      # free ones first
+    both.sort(key=lambda u: (cap["agents"][u] != "free", cap["modes"].get(u) != "both"))   # free, "both" first
     for u in both:
         if need <= 0:
             break

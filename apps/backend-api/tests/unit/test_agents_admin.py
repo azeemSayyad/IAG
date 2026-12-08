@@ -307,6 +307,34 @@ def test_a_break_left_open_counts_two_hours_at_most(e):
     assert all(b["capped"] and b["seconds"] == 7200 for b in d["breaks"])
 
 
+def test_break_left_open_never_shows_on_a_working_agent(e):
+    """Stan, 2026-12-09: "On break · 18h" on the Agents page for agents taking calls —
+    they had gone Offline on break, and the break row stayed open."""
+    from app.models.sms import SmsAgentBreak
+    from app.sms_queue.services import queue_service as qs
+
+    amy = e.user("Amy", status="AVAILABLE", ready=True, line=True, mode="cold")
+    e.db.add(SmsAgentBreak(tenant_id=e.tenant, user_id=amy.id, reason="Other",
+                           started_at=_now() - timedelta(hours=18)))           # left open
+    e.db.commit()
+    assert svc.live_states(e.db, e.tenant, [amy])[amy.id]["state"] == "waiting"
+    qs.reap_stale_agents(e.db, e.tenant)                                     # every dialer tick
+    assert qs._open_break(e.db, e.tenant, str(amy.id)) is None
+
+
+def test_going_offline_or_joining_ends_the_break(e):
+    from app.sms_queue.services import queue_service as qs
+
+    amy = e.user("Amy", status="AVAILABLE")
+    qs.start_break(e.db, e.tenant, str(amy.id), "Lunch")
+    assert svc.live_states(e.db, e.tenant, [amy])[amy.id]["state"] == "break"
+    qs.leave(e.db, e.tenant, str(amy.id))
+    assert qs._open_break(e.db, e.tenant, str(amy.id)) is None
+    qs.start_break(e.db, e.tenant, str(amy.id), "Lunch")
+    qs.join(e.db, e.tenant, str(amy.id))
+    assert qs._open_break(e.db, e.tenant, str(amy.id)) is None
+
+
 # ---- hiring documents (Stan, 2026-12-07) -------------------------------------------------
 
 def test_documents_upload_list_download_remove(e, monkeypatch):
