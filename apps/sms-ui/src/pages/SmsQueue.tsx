@@ -3,6 +3,7 @@ import { useSearchParams } from "react-router-dom";
 import { api } from "../lib/api";
 import { isAdmin } from "../lib/auth";
 import { formatPhone } from "../lib/phone";
+import CopyPhone from "../components/CopyPhone";
 import { getSocket } from "../lib/socket";
 import { CAMPAIGN_LABEL, freshStart, getWorkMode, setWorkMode, type VoiceMode, type WorkMode } from "../lib/workMode";
 import { DialButton } from "../components/DialDrawer";
@@ -750,10 +751,11 @@ export default function SmsQueue() {
                 {current.customer_name && (
                   <div className="text-lg font-semibold text-ink">{current.customer_name}</div>
                 )}
-                <div className="mt-1">
+                <div className="mt-1 flex flex-wrap items-center gap-2">
                   <span className="inline-block rounded-lg bg-accent/10 px-3 py-1 text-2xl font-bold tracking-wide text-accent">
                     {formatPhone(current.phone_number)}
                   </span>
+                  <CopyPhone phone={current.phone_number} />
                 </div>
                 {current.auto_dial && current.yes_reply && (
                   <div className="mt-1.5 text-xs text-ink-muted">
@@ -795,10 +797,11 @@ export default function SmsQueue() {
                   <div className="font-semibold text-ink">{current.customer_name}</div>
                 )}
                 {/* Phone — bigger, bolder, highlighted so it's easy to read/dial. */}
-                <div className="mt-1">
+                <div className="mt-1 flex flex-wrap items-center gap-2">
                   <span className="inline-block rounded-lg bg-accent/10 px-3 py-1 text-xl font-bold tracking-wide text-accent">
                     {formatPhone(current.phone_number)}
                   </span>
+                  <CopyPhone phone={current.phone_number} />
                 </div>
                 {current.auto_dial && current.yes_reply && (
                   <div className="mt-1.5 text-xs text-ink-muted">
@@ -970,7 +973,10 @@ export default function SmsQueue() {
                   {l.customer_name && (
                     <div className="font-medium text-ink">{l.customer_name}</div>
                   )}
-                  <div className="font-semibold text-accent">{formatPhone(l.phone_number)}</div>
+                  <div className="flex flex-wrap items-center gap-2 font-semibold text-accent">
+                    <span>{formatPhone(l.phone_number)}</span>
+                    <CopyPhone phone={l.phone_number} size="sm" />
+                  </div>
                   {l.address && (
                     <div className="mt-0.5 flex items-center gap-1 text-xs text-ink-muted">
                       <span aria-hidden>📍</span>

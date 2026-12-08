@@ -5,6 +5,8 @@ import { getSocket } from "../lib/socket";
 import { freshStart } from "../lib/workMode";
 import { leadOfferedSound, unlockSound } from "../lib/sound";
 import { DetailGrid, LeadTypeBar, isPoolLead, leadType, type DetailField } from "./LeadDetails";
+import CopyPhone from "./CopyPhone";
+import { formatPhone } from "../lib/phone";
 
 /* Global blocking lead-offer modal for the SMS app.
 
@@ -174,7 +176,10 @@ export default function LeadOfferOverlay() {
             {lead.customer_name && (
               <div style={{ fontSize: 20, fontWeight: 700, lineHeight: 1.15 }}>{lead.customer_name}</div>
             )}
-            <div style={{ fontSize: 15, fontWeight: 600, color: "#5A6473", marginTop: 2 }}>{lead.phone_number}</div>
+            <div className="flex flex-wrap items-center gap-2" style={{ fontSize: 15, fontWeight: 600, color: "#5A6473", marginTop: 2 }}>
+              <span>{formatPhone(lead.phone_number)}</span>
+              <CopyPhone phone={lead.phone_number} size="sm" />
+            </div>
             {lead.address && (
               <div style={{ fontSize: 13, color: "#5A6473", marginTop: 2 }}>
                 <span aria-hidden>📍 </span>{lead.address}
