@@ -52,15 +52,18 @@ def _send_sms_impl(lead_id: str, message: str, tenant_id: str, campaign_id: str 
             logger.info(f"Skipping outreach for lead {lead_id}: already {lead.status}")
             return {"success": False, "skipped": True, "reason": f"lead already {lead.status}"}
 
-        # Resolve which lead-SMS provider THIS campaign sends through (default
-        # "sinch"). Looked up per-send from the campaign so old queued jobs (no
-        # provider field) still route correctly; unknown/blank => Sinch.
+        # Which provider sends. An SMS Manager campaign (CSV upload) always uses
+        # the provider switched on in Settings -> Texting (Telnyx / Engage Cloud,
+        # via sms_gateway) — its old per-campaign provider is ignored. Anything
+        # else keeps its campaign's provider (default "sinch").
         provider = "sinch"
         if campaign_id:
             try:
                 from app.models.campaign import Campaign
                 camp = db.query(Campaign).filter(Campaign.id == campaign_id).first()
-                if camp and getattr(camp, "provider", None):
+                if camp and camp.description == "upload_batch":
+                    provider = "gateway"
+                elif camp and getattr(camp, "provider", None):
                     provider = camp.provider
             except Exception:
                 provider = "sinch"
@@ -75,7 +78,7 @@ def _send_sms_impl(lead_id: str, message: str, tenant_id: str, campaign_id: str 
             provider=provider,
         )
 
-        if result.get("success"):
+        if result.get("success") and not result.get("suppressed"):
             lead.status = "contacted"
             lead.lifecycle_stage = "contacted"
             lead.last_contacted_at = datetime.now(timezone.utc)

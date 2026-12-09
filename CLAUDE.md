@@ -81,8 +81,16 @@ pages, `prefs-extras.js` / `services/error-boundary.js` (injected links), and
 - **Direct to agent pool** upload (`POST /sms/pool/upload`): CSV rows go straight
   into the pool as `QUEUED` — **no text is sent**; agents call them. Each upload is
   a batch that can be removed. Limits 20,000 rows / 30 MB.
-- The old **Sinch / Engage Cloud campaigns** (`/ingestion/campaigns`) still exist
-  but are not the active texting path — Telnyx is.
+- **Campaigns** box (`/ingestion/campaigns`, CSV upload → drip): no provider choice on the page
+  (2026-12-09) — every SMS Manager campaign (`campaigns.description = upload_batch`) sends through
+  Settings → Texting via `communication_provider.GatewayService` (`provider="gateway"` in
+  `workers/tasks/sms.py`): same lockdown / Pause sending / send-once, plus DNC + already-sold skip,
+  daily cap, number picked like the inbox; saved as an OUTBOUND `SmsMessage`, so replies go through
+  `on_inbound_sms`: same classification as the Auto Dialer, but while our newest text to the
+  number is one of these (`sender_type` `SMS_CAMPAIGN`, `service._sms_manager_reply`) a positive reply goes
+  to the lead POOL as HOT (popup for an agent in the queue), never the call list, dialer on or off.
+  The old per-campaign Sinch/engage2 `provider` column is ignored for these.
+  CSV headers are alias-matched (`validation._HEADER_ALIASES`); one `Name` column is split into first + last.
 
 ## Auto Dialer (super_admin) — Telnyx
 

@@ -397,6 +397,7 @@ def on_inbound_sms(
         return hs, []
 
     now = _now()
+    to_pool = _sms_manager_reply(db, tenant_id, phone)
     lead = find_lead(db, tenant_id, phone)
     created = lead is None
     if created:
@@ -480,6 +481,19 @@ def on_inbound_sms(
                 lead.dispositioned_at = None
         if opted_out:
             result = "reply_saved_opted_out"  # vague text from an opted-out number: saved only
+        elif to_pool:
+            # A reply to an SMS Manager campaign: same classification, but it goes
+            # to the agents' lead pool (offered as a popup to an agent in the queue),
+            # never the Auto Dialer's call list.
+            if lead.status in ("IN_PROGRESS", "ASSIGNED", "DIALING"):
+                result = "yes_already_active"
+            else:
+                lead.status = "QUEUED"
+                lead.next_dial_at = None
+                lead.assigned_agent_id = None
+                lead.disposition = None
+                lead.dispositioned_at = None
+                result = "yes_to_pool"
         elif lead.status == "ASSIGNED" and s.enabled and telnyx.available():
             # Sitting in someone's unaccepted "New lead" popup: nobody is working
             # it yet, so the YES wins — pull the offer back and dial them.
@@ -528,6 +542,27 @@ def on_inbound_sms(
         else:
             events += tick(db, tenant_id)
     return {"ok": True, "result": result, "lead_id": str(lead.id), "kind": kind}, events
+
+
+def _sms_manager_reply(db: Session, tenant_id, phone: str) -> bool:
+    """True when our newest text to this number was an SMS Manager campaign text
+    (communication_provider.GatewayService): its replies belong in the lead pool.
+    A newer text from the Auto Dialer (campaign or inbox) takes the number back."""
+    from app.ai.services.communication_provider import SMS_MANAGER_SENDER
+    from app.models.sms import TextCampaignRecipient
+
+    last = (
+        db.query(SmsMessage.sender_type, SmsMessage.created_at)
+        .filter(SmsMessage.tenant_id == tenant_id, SmsMessage.phone_number == phone,
+                SmsMessage.direction == "OUTBOUND")
+        .order_by(SmsMessage.created_at.desc()).first()
+    )
+    if last is None or last.sender_type != SMS_MANAGER_SENDER:
+        return False
+    newer = db.query(TextCampaignRecipient.id).filter(
+        TextCampaignRecipient.tenant_id == tenant_id, TextCampaignRecipient.phone_number == phone,
+        TextCampaignRecipient.sent_at > last.created_at).first()
+    return newer is None
 
 
 def _opt_back_in(db: Session, tenant_id, phone: str, msg: SmsMessage, text: str | None, lead_id=None) -> None:

@@ -615,8 +615,103 @@ class EngageCloudService:
         )
 
 
+# SmsMessage.sender_type of an SMS Manager campaign text: a reply to it goes to the
+# agents' lead pool (service.on_inbound_sms), never the Auto Dialer's call list.
+SMS_MANAGER_SENDER = "SMS_CAMPAIGN"
+
+
+class GatewayService:
+    """SMS Manager campaigns on the provider switched on in Settings → Texting
+    (Telnyx or Engage Cloud) — sent through voice_dialer.sms_gateway like every
+    other texting path. Same first-template lockdown + kill switch as the Sinch
+    pipeline; the number is picked like the Auto Dialer's campaigns (the one the
+    client already knows, else a stable pick from the active provider's), and
+    Do-Not-Call / already-sold numbers are never texted. The text is saved as an
+    OUTBOUND SmsMessage so it shows in the Inbox, counts toward the daily cap,
+    and a reply is handled by service.on_inbound_sms (YES -> pool, STOP -> DNC)."""
+
+    KEY = "gateway"
+    provider_name = "gateway"
+    configured = True
+
+    def send_sms(self, to: str, body: str, tenant_id: str = None, lead_id: str = None,
+                 kind: str = "other") -> Dict[str, Any]:
+        def fail(error: str, **extra) -> Dict[str, Any]:
+            return {"message_sid": None, "status": "failed", "to": to,
+                    "provider": self.provider_name, "error": error, **extra}
+
+        if kind != "first_template":
+            try:
+                from app.core.sending import record_send_decision
+                record_send_decision(kind, allowed=False)
+            except Exception:
+                pass
+            return fail("blocked_first_template_only", blocked_by="first_template_only")
+        try:
+            from app.core.sending import record_send_decision
+            record_send_decision(kind, allowed=True)
+        except Exception:
+            pass
+        try:
+            from app.core.sending import is_sending_paused
+            if is_sending_paused(tenant_id):
+                return fail("sending_paused", blocked_by="kill_switch")
+        except Exception:
+            pass
+
+        from app.core.database import SessionLocal
+        from app.models.sms import SmsMessage
+        from app.sms_queue.services import queue_service as qs
+        from app.voice_dialer import campaigns as vc, inbox, sms_gateway
+        from app.voice_dialer.replies import normalize_phone
+        from app.voice_dialer.service import _url, find_lead
+
+        phone = normalize_phone(to)
+        if not phone:
+            return fail("Not a US mobile number")
+        db = SessionLocal()
+        try:
+            def skipped(why: str) -> Dict[str, Any]:
+                # Not sent, and must not be retried: a no-op the queue consumes.
+                return {"message_sid": None, "status": "skipped", "to": phone,
+                        "provider": self.provider_name, "error": None, "blocked_by": why}
+
+            if qs.is_dnc(db, str(tenant_id), phone):
+                return skipped("dnc")
+            from app.compliance.sold import is_sold
+            if is_sold(db, tenant_id, phone):
+                return skipped("already_sold")
+            if vc.sent_today(db, tenant_id) >= vc.daily_cap():
+                return fail("Today's texting limit is reached (carrier daily cap)")
+            frm = inbox.sender_for(db, tenant_id, phone)
+            if not frm:
+                return fail(sms_gateway.not_ready(db, tenant_id) or "No sending number — Settings → Texting")
+            try:
+                res = sms_gateway.send(from_=frm, to=phone, text=body, webhook_url=_url("sms-status"))
+            except sms_gateway.SendError as exc:
+                return fail(str(exc))
+            lead = find_lead(db, tenant_id, phone)
+            db.add(SmsMessage(
+                tenant_id=tenant_id, sms_lead_id=lead.id if lead else None, phone_number=phone,
+                direction="OUTBOUND", body=body, sender_type=SMS_MANAGER_SENDER,
+                status="DELIVERED" if res.simulated else "SENT",
+                provider=res.provider, provider_message_id=res.message_id,
+            ))
+            if lead is not None and not lead.dial_from:
+                lead.dial_from = frm
+            db.commit()
+            return {"message_sid": res.message_id, "status": "sent", "to": phone, "from": frm,
+                    "provider": res.provider, "error": None}
+        except Exception as exc:
+            db.rollback()
+            return fail(str(exc))
+        finally:
+            db.close()
+
+
 communication_service = EngageCloudService()                       # provider "sinch" (the original)
 engage2_service = EngageCloudService(provider="engage2")           # provider "engage2" (independent)
+gateway_service = GatewayService()                                 # Settings → Texting (Telnyx / Engage Cloud)
 
 # Map a provider key -> its service instance. Defaults to the Sinch service so any
 # unknown/blank provider can never divert traffic off Sinch.
@@ -624,6 +719,8 @@ _SERVICES = {"sinch": communication_service, "engage2": engage2_service}
 
 
 def get_sms_service(provider: str = "sinch"):
+    if str(provider or "").strip().lower() == GatewayService.KEY:
+        return gateway_service
     from app.ai.services.sms_providers import normalize_provider
     return _SERVICES.get(normalize_provider(provider), communication_service)
 
@@ -693,11 +790,21 @@ def send_sms_to_lead(
     # circuit breaker (CD). result["from"] is the DID picked by select_sender; absent
     # on a blocked/kill-switched send, where record_result no-ops. Provider-namespaced
     # so the 2nd provider's health is independent of Sinch.
-    try:
-        from app.ai.services.sender_pool import record_result
-        record_result(result.get("from"), not bool(result.get("error")), provider=provider)
-    except Exception:
-        pass
+    if svc is not gateway_service:   # the Sinch/engage2 number pools only
+        try:
+            from app.ai.services.sender_pool import record_result
+            record_result(result.get("from"), not bool(result.get("error")), provider=provider)
+        except Exception:
+            pass
+    if svc is gateway_service and result.get("status") == "skipped":
+        # Do-Not-Call / already sold: never texted; the send-once claim stays so
+        # this campaign doesn't try again. A no-op SUCCESS the queue consumes.
+        return {
+            "success": True,
+            "suppressed": True,
+            "status": "skipped_" + str(result.get("blocked_by") or ""),
+            "provider": svc.provider_name,
+        }
     if result.get("error"):
         if kind == "first_template":
             # The send genuinely failed — release the claim so a retry can re-send.
@@ -716,5 +823,5 @@ def send_sms_to_lead(
         "success": True,
         "message_sid": result.get("message_sid"),
         "status": result.get("status"),
-        "provider": svc.provider_name,
+        "provider": result.get("provider") or svc.provider_name,
     }

@@ -108,7 +108,8 @@ def validate_lead_row(row: dict, row_number: int = 0) -> ValidationResult:
     if not row.get("first_name", "").strip():
         result.add_error("first_name", "First name is required")
 
-    if not row.get("last_name", "").strip():
+    # A one-word name from a single Name column has no last name — that's fine.
+    if not row.get("last_name", "").strip() and "full_name" not in row:
         result.add_error("last_name", "Last name is required")
 
     if not row.get("phone", "").strip():
@@ -149,6 +150,11 @@ _HEADER_ALIASES = {
     "last_name": "last_name", "lastname": "last_name", "last": "last_name",
     "lname": "last_name", "l_name": "last_name", "surname": "last_name",
     "family_name": "last_name", "familyname": "last_name", "last_nm": "last_name",
+    # -> full_name (ONE name column, e.g. Engage Cloud's "Name"): split into
+    #    first_name + last_name by normalize_row
+    "name": "full_name", "full_name": "full_name", "fullname": "full_name",
+    "customer_name": "full_name", "contact_name": "full_name", "lead_name": "full_name",
+    "client_name": "full_name",
     # -> phone
     "phone": "phone", "phone_number": "phone", "phonenumber": "phone",
     "phone_no": "phone", "phoneno": "phone", "phone_num": "phone", "phone1": "phone",
@@ -161,7 +167,7 @@ _HEADER_ALIASES = {
     "state_name": "state", "statename": "state", "province": "state", "region": "state",
     # -> email
     "email": "email", "email_address": "email", "emailaddress": "email",
-    "e_mail": "email", "mail": "email",
+    "e_mail": "email", "mail": "email", "emailid": "email", "email_id": "email",
     # -> city
     "city": "city", "town": "city",
     # -> zip_code
@@ -201,6 +207,8 @@ def validate_csv_headers(headers: List[str]) -> Tuple[bool, List[str]]:
     """
     required = {"first_name", "last_name", "phone"}
     normalized = {canonical_header(h) for h in headers}
+    if "full_name" in normalized:   # one Name column covers first + last
+        normalized |= {"first_name", "last_name"}
     missing = required - normalized
 
     return len(missing) == 0, list(missing)
@@ -215,6 +223,14 @@ def normalize_row(row: dict) -> dict:
         if isinstance(value, str):
             value = value.strip()
         normalized[key] = value
+
+    # One Name column ("Mary Ann Smith"): first word = first name, the rest = last.
+    full = str(normalized.get("full_name") or "").strip()
+    if full and not str(normalized.get("first_name") or "").strip():
+        first, _, rest = full.partition(" ")
+        normalized["first_name"] = first
+        if not str(normalized.get("last_name") or "").strip():
+            normalized["last_name"] = rest.strip()
 
     if "phone" in normalized:
         normalized["phone"] = normalize_phone(normalized["phone"])

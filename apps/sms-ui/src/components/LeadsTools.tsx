@@ -41,17 +41,11 @@ type Campaign = {
   total_leads: number; sent: number; delivered: number; remaining: number;
   yes: number; failed: number; drip_leads: number; drip_minutes: number;
   first_template?: string | null;   // the campaign's stored first message (null = backend default)
-  provider?: string | null;          // backend provider key: "sinch" | "engage2"
 };
 
-// Provider chips per campaign. Sinch and Engage Cloud are wired to real, INDEPENDENT
-// backend pipelines (own account/numbers); Telnyx/Twilio are placeholders.
-const PROVIDERS = ["Telnyx", "Twilio", "Sinch", "Engage Cloud"];
-// The provider shown pre-selected/highlighted by default.
-const DEFAULT_PROVIDER = "Sinch";
-// Chip label <-> backend provider key (only these two are real backends).
-const PROVIDER_KEY: Record<string, string> = { Sinch: "sinch", "Engage Cloud": "engage2" };
-const KEY_LABEL: Record<string, string> = { sinch: "Sinch", engage2: "Engage Cloud" };
+// Campaigns send through the provider switched on in Settings -> Texting
+// (Telnyx / Engage Cloud) — there is no per-campaign provider.
+type TextingStatus = { active: string; providers: { id: string; label: string; ready: boolean }[] };
 
 // Per-campaign first-message rules, enforced in the UI as you type and again on
 // launch: a hard 160-char cap, NO emoji, and NO em/en-dashes. Keeps the body a
@@ -131,10 +125,16 @@ export default function LeadsTools() {
   const [campaigns, setCampaigns] = useState<Campaign[]>([]);
   const [rate, setRate] = useState<Record<string, { leads: number; minutes: number }>>({});
   const [uploading, setUploading] = useState(false);
-  // New-campaign draft (load list -> enter message -> pick provider -> launch).
-  const [draft, setDraft] = useState<{ file: File | null; fileName: string; message: string; provider: string } | null>(null);
-  // Per-campaign message + provider (UI-side; sent in the upload for future backend wiring).
-  const [meta, setMeta] = useState<Record<string, { message: string; provider: string }>>({});
+  // New-campaign draft (load list -> enter message -> launch).
+  const [draft, setDraft] = useState<{ file: File | null; fileName: string; message: string } | null>(null);
+  // Per-campaign message (UI-side copy until the list refreshes).
+  const [meta, setMeta] = useState<Record<string, { message: string }>>({});
+  // Which provider campaigns send through (Settings -> Texting), shown read-only.
+  const [texting, setTexting] = useState<TextingStatus | null>(null);
+  useEffect(() => {
+    api<TextingStatus>("/voice/texting/provider").then(setTexting).catch(() => { /* not permitted */ });
+  }, []);
+  const activeTexting = texting?.providers.find(p => p.id === texting.active);
   // Per-campaign collapse state (UI only) — click the header to collapse/expand.
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   // Per-campaign inline rename: id -> draft name while editing (undefined = not editing).
@@ -151,7 +151,7 @@ export default function LeadsTools() {
   const openDraft = useCallback(() => {
     if (campaigns.length >= 5) { showToast("Up to 5 campaigns — stop/remove one first", "danger"); return; }
     // Pre-fill with the standard default message (editable before launch).
-    setDraft({ file: null, fileName: "", message: sanitizeTemplate(DEFAULT_FIRST_MSG), provider: DEFAULT_PROVIDER });
+    setDraft({ file: null, fileName: "", message: sanitizeTemplate(DEFAULT_FIRST_MSG) });
   }, [campaigns.length, showToast]);
   const pickDraftFile = useCallback(() => {
     const inp = document.createElement("input");
@@ -169,15 +169,14 @@ export default function LeadsTools() {
     const fd = new FormData();
     fd.append("file", draft.file); fd.append("name", draft.file.name);
     fd.append("first_template", cleanMsg);   // per-campaign message: 160 cap, no emoji/em-dash
-    fd.append("provider", draft.provider);
     setUploading(true);
     try {
       const resp = await apiUpload<{ campaign?: { id?: string } }>("/ingestion/campaigns/upload", fd);
       const id = resp?.campaign?.id;
-      if (id) setMeta(m => ({ ...m, [id]: { message: cleanMsg, provider: draft.provider } }));
+      if (id) setMeta(m => ({ ...m, [id]: { message: cleanMsg } }));
       showToast("Campaign created: " + draft.file.name, "accent");
       setDraft(null); await loadCampaigns();
-    } catch { showToast("Upload failed", "danger"); }
+    } catch (e) { showToast((e instanceof Error && e.message) || "Upload failed", "danger"); }
     finally { setUploading(false); }
   }, [draft, loadCampaigns, showToast]);
   const campAction = useCallback(async (id: string, act: string) => {
@@ -211,18 +210,6 @@ export default function LeadsTools() {
       await loadCampaigns();
     } catch { showToast("Could not rename (admins only)", "danger"); }
   }, [renameVal, loadCampaigns, showToast]);
-
-  // ---- Set which provider a campaign sends through ("sinch" | "engage2"). Only
-  // changes the account/numbers this campaign uses — never the send-path lockdown. ----
-  const setCampaignProvider = useCallback(async (id: string, label: string) => {
-    const key = PROVIDER_KEY[label];
-    if (!key) { showToast(label + " is not available", "danger"); return; }
-    try {
-      const res = await api<{ message?: string }>("/ingestion/campaigns/" + id + "/provider", { method: "POST", body: JSON.stringify({ provider: key }) });
-      showToast(res?.message || ("Provider set to " + label), "accent");
-      await loadCampaigns();
-    } catch { showToast("Could not set provider (admins only)", "danger"); }
-  }, [loadCampaigns, showToast]);
 
   // ---- Direct to agent pool: CSV -> sms_leads QUEUED, nothing texted ----
   // Same /sms/pool endpoints as upload-leads.html. Chosen PER upload (a separate
@@ -375,7 +362,7 @@ export default function LeadsTools() {
           </div>
         </div>
 
-        {/* New-campaign draft: load lead list -> enter message -> pick provider -> launch */}
+        {/* New-campaign draft: load lead list -> enter message -> launch */}
         {draft && (
           <div className="mt-3.5 space-y-3 rounded-xl border border-accent/30 bg-accent/5 p-4">
             <div className="text-sm font-bold text-ink">New campaign</div>
@@ -388,15 +375,10 @@ export default function LeadsTools() {
               <textarea rows={3} maxLength={CAMPAIGN_TMPL_MAX} value={draft.message} onChange={e => setDraft(d => (d ? { ...d, message: sanitizeTemplate(e.target.value) } : d))} placeholder="Enter the first text this campaign sends…" className="w-full resize-y rounded-xl border border-hairline bg-white px-3 py-2.5 text-sm text-ink" />
               <div className="mt-1 text-xs text-ink-faint">Use <code>{"{first_name}"}</code> for the lead's name. No emoji or dashes. {draft.message.length}/{CAMPAIGN_TMPL_MAX}</div>
             </div>
-            <div>
-              <div className="mb-1 text-xs font-semibold text-ink-muted">Provider</div>
-              <div className="flex flex-wrap gap-1.5">
-                {PROVIDERS.map(pn => (
-                  <button key={pn} type="button"
-                    onClick={() => PROVIDER_KEY[pn] ? setDraft(d => (d ? { ...d, provider: pn } : d)) : showToast(pn + " is not available", "danger")}
-                    className={`rounded-lg border px-3 py-1.5 text-xs font-semibold ${draft.provider === pn ? "border-accent bg-accent/10 text-accent" : "border-hairline text-ink-muted hover:text-ink"}`}>{pn}</button>
-                ))}
-              </div>
+            <div className="text-xs text-ink-muted">
+              Sends through <span className="font-semibold text-ink">{activeTexting?.label || "the texting provider"}</span>
+              {activeTexting && !activeTexting.ready && <span className="font-semibold text-danger"> (not set up — nothing will send)</span>}
+              {" "}— change it in Settings → Texting.
             </div>
             <div className="flex gap-2">
               <button type="button" onClick={launchDraft} disabled={uploading} className={btnCls("success")}>{uploading ? "Launching…" : "Launch campaign"}</button>
@@ -451,20 +433,10 @@ export default function LeadsTools() {
                     </div>
                   ))}
                 </div>
-                {/* per-campaign message + provider (Sinch / Engage Cloud select which account sends) */}
+                {/* per-campaign message */}
                 <div className="space-y-2">
                   <div className="rounded-lg border border-hairline-soft bg-white/40 px-3 py-2 text-xs text-ink-muted">
                     <span className="font-semibold text-ink-faint">Message: </span>{c.first_template || meta[c.id]?.message || "Uses the default first message"}
-                  </div>
-                  <div className="flex flex-wrap gap-1.5">
-                    {(() => { const curProvider = KEY_LABEL[c.provider || "sinch"] || DEFAULT_PROVIDER; return PROVIDERS.map(pn => {
-                      const sel = curProvider === pn;
-                      return (
-                        <button key={pn} type="button"
-                          onClick={() => setCampaignProvider(c.id, pn)}
-                          className={`rounded-lg border px-2.5 py-1 text-[0.7rem] font-semibold ${sel ? "border-accent bg-accent/10 text-accent" : "border-hairline text-ink-faint hover:text-ink"}`}>{pn}</button>
-                      );
-                    }); })()}
                   </div>
                 </div>
                 <div className="flex flex-wrap items-center justify-between gap-3">
