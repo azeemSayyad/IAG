@@ -14,6 +14,7 @@ import pytest
 from app.ai.services.communication_provider import SMS_MANAGER_SENDER
 from app.voice_dialer import service
 
+REAL_IN_HOURS = service.in_calling_hours
 PHONE = "+13055550888"
 OUR_NUMBER = "+15550000000"
 
@@ -43,6 +44,7 @@ def env(monkeypatch):
     monkeypatch.setattr(service.telnyx, "available", lambda: True)   # dialer "on"
     monkeypatch.setattr(service, "_tick_later", lambda *a, **k: None)
     monkeypatch.setattr(service, "tick", lambda *a, **k: [])
+    monkeypatch.setattr(service, "in_calling_hours", lambda *a, **k: True)  # see the hours test
     tenant = Tenant(name="sms-manager-reply-test")
     db.add(tenant)
     db.flush()
@@ -196,3 +198,34 @@ def test_yes_on_an_open_popup_stays_with_that_agent(env):
     db.refresh(lead)
     assert res["result"] == "yes_already_active"
     assert lead.status == "ASSIGNED" and str(lead.assigned_agent_id) == str(u.id)
+
+
+def test_dialer_yes_waits_for_the_clients_calling_hours(env, monkeypatch):
+    from app.sms_queue.services import queue_service as qs
+
+    db, tid = env
+    monkeypatch.setattr(service, "in_calling_hours", lambda *a, **k: False)   # 11 pm their time
+    u = _agent_in_queue(db, tid)
+    _text(db, tid, "AGENT")
+    _res, lead = _reply(db, tid, "YES")
+    db.refresh(lead)
+    assert lead.status == "READY_TO_CALL" and lead.assigned_agent_id is None
+    monkeypatch.setattr(service, "in_calling_hours", lambda *a, **k: True)    # 8 am
+    qs.assign_next(db, tid)
+    db.refresh(lead)
+    assert lead.status == "ASSIGNED" and str(lead.assigned_agent_id) == str(u.id)
+
+
+def test_in_calling_hours_uses_the_dialing_rules(env, monkeypatch):
+    from app.models.sms import SmsLead
+
+    db, tid = env
+    monkeypatch.setattr(service.telnyx, "simulating", lambda: False)   # no dev "ignore hours"
+    lead = SmsLead(tenant_id=tid, phone_number="+13055550666", status="READY_TO_CALL",
+                   details={"fields": [["State", "FL"]]})
+    db.add(lead)
+    db.flush()
+    noon = datetime(2026, 12, 9, 17, 0, tzinfo=timezone.utc)      # 12 pm Eastern
+    night = datetime(2026, 12, 10, 4, 0, tzinfo=timezone.utc)     # 11 pm Eastern
+    assert REAL_IN_HOURS(db, lead, noon)
+    assert not REAL_IN_HOURS(db, lead, night)

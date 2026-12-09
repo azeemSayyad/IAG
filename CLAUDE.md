@@ -113,6 +113,8 @@ pages, `prefs-extras.js` / `services/error-boundary.js` (injected links), and
   first) to a Lead Manager agent while the dialer may call them for a dialer agent — both claim with
   a conditional update (READY_TO_CALL -> DIALING / -> ASSIGNED), so never two agents. A YES on an
   open popup stays with that agent. A pool Pass / release puts it back as QUEUED (pool only).
+  A READY_TO_CALL lead pops up only inside the dialer's calling hours in the client's time
+  (`service.in_calling_hours`; unknown state = every US zone; VOICE_TEST_NUMBERS always).
   STOP / not interested / abusive / wrong number / **any link** (`replies.has_link`,
   2026-11-24; emails aren't links) → Do-Not-Call. A reply to a
   **HealthSherpa** text campaign is taken out first and never reaches this logic

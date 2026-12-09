@@ -271,7 +271,17 @@ def _next_queued_lead(
     rows = _drop_sold(db, tenant_id, rows)
     if not rows:
         return None
-    return pool_order(db, tenant_id, rows)[0]
+    for lead in pool_order(db, tenant_id, rows):
+        if lead.status == "READY_TO_CALL" and not _yes_in_hours(db, lead):
+            continue  # a dialer YES waits for the client's calling hours, like the dialer
+        return lead
+    return None
+
+
+def _yes_in_hours(db: Session, lead: SmsLead) -> bool:
+    from app.voice_dialer.service import in_calling_hours
+
+    return in_calling_hours(db, lead)
 
 
 def _available_agents(db: Session, tenant_id: str, exclude_user_id: str | None = None):

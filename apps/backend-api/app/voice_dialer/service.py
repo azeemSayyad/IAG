@@ -2497,6 +2497,17 @@ def _agents_board(db: Session, tenant_id) -> list[dict]:
     return out
 
 
+def in_calling_hours(db: Session, lead: SmsLead, now: datetime | None = None) -> bool:
+    """The dialer's own hours check (Dialing rules, the client's local time), for a
+    YES offered to a Lead Manager agent: the agent will call them, so the same hours
+    apply. Test numbers (VOICE_TEST_NUMBERS) are always in hours."""
+    phone = replies.normalize_phone(lead.phone_number)
+    if phone and replies.is_test_number(phone):
+        return True
+    s = get_settings(db, lead.tenant_id)
+    return _window_ok(now or _now(), lead_state(db, lead), s, lead.tenant_id)
+
+
 def _window_ok(now: datetime, state: str | None, s: VoiceDialerSettings, tenant_id) -> bool:
     """Calling hours in the client's zone. The dev simulator can waive them
     (testing happens outside US hours); production never can."""
