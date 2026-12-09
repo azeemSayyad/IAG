@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, apiUpload } from "../lib/api";
+import { TemplatePicker } from "./hs/HsTemplatePicker";
 
 /*
  * LeadsTools — a native-React copy of the three Upload-Leads admin sections
@@ -372,6 +373,13 @@ export default function LeadsTools() {
             </div>
             <div>
               <div className="mb-1 text-xs font-semibold text-ink-muted">First message for this campaign</div>
+              {/* The approved library (same as the Auto Dialer / HealthSherpa) — pick, then edit below.
+                  The library writes [Name]; this send path fills {first_name}. */}
+              <div className="mb-2">
+                <TemplatePicker hsOnlyWarnings={false}
+                  value={draft.message.replace(/\{first_name\}/g, "[Name]")}
+                  onPick={t => setDraft(d => (d ? { ...d, message: sanitizeTemplate(t.replace(/\[Name\]/g, "{first_name}")) } : d))} />
+              </div>
               <textarea rows={3} maxLength={CAMPAIGN_TMPL_MAX} value={draft.message} onChange={e => setDraft(d => (d ? { ...d, message: sanitizeTemplate(e.target.value) } : d))} placeholder="Enter the first text this campaign sends…" className="w-full resize-y rounded-xl border border-hairline bg-white px-3 py-2.5 text-sm text-ink" />
               <div className="mt-1 text-xs text-ink-faint">Use <code>{"{first_name}"}</code> for the lead's name. No emoji or dashes. {draft.message.length}/{CAMPAIGN_TMPL_MAX}</div>
             </div>

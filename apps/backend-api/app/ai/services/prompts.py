@@ -227,6 +227,8 @@ def resolve_first_message(job: dict) -> str:
     ct = _campaign_first_template(job.get("campaign_id"))
     if ct:
         first = (str(name).split() or ["there"])[0]
+        # The approved library (SMS Manager picker, Auto Dialer) writes [Name] / {name}.
+        ct = ct.replace("[Name]", "{first_name}").replace("{name}", "{first_name}")
         return render_template(ct, {"first_name": first, "source": job.get("source", ""), "campaign_name": ""})
     return get_outreach_message(name, tone="friendly", source=job.get("source", ""), tenant_id=job.get("tenant_id"))
 
