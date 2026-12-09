@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, apiUpload } from "../lib/api";
+import { Drawer, DrawerSection, Field, drawerCtl } from "./Drawer";
 import { TemplatePicker } from "./hs/HsTemplatePicker";
 
 /*
@@ -127,7 +128,7 @@ export default function LeadsTools() {
   const [rate, setRate] = useState<Record<string, { leads: number; minutes: number }>>({});
   const [uploading, setUploading] = useState(false);
   // New-campaign draft (load list -> enter message -> launch).
-  const [draft, setDraft] = useState<{ file: File | null; fileName: string; message: string } | null>(null);
+  const [draft, setDraft] = useState<{ file: File | null; fileName: string; message: string; name: string } | null>(null);
   // Per-campaign message (UI-side copy until the list refreshes).
   const [meta, setMeta] = useState<Record<string, { message: string }>>({});
   // Which provider campaigns send through (Settings -> Texting), shown read-only.
@@ -152,30 +153,22 @@ export default function LeadsTools() {
   const openDraft = useCallback(() => {
     if (campaigns.length >= 5) { showToast("Up to 5 campaigns — stop/remove one first", "danger"); return; }
     // Pre-fill with the standard default message (editable before launch).
-    setDraft({ file: null, fileName: "", message: sanitizeTemplate(DEFAULT_FIRST_MSG) });
+    setDraft({ file: null, fileName: "", message: sanitizeTemplate(DEFAULT_FIRST_MSG), name: "" });
   }, [campaigns.length, showToast]);
-  const pickDraftFile = useCallback(() => {
-    const inp = document.createElement("input");
-    inp.type = "file"; inp.accept = ".csv,text/csv";
-    inp.addEventListener("change", (e) => {
-      const f = (e.target as HTMLInputElement).files?.[0]; if (!f) return;
-      setDraft(d => (d ? { ...d, file: f, fileName: f.name } : d));
-    });
-    inp.click();
-  }, []);
   const launchDraft = useCallback(async () => {
     if (!draft?.file) { showToast("Load a lead list (CSV) first", "danger"); return; }
     const cleanMsg = sanitizeTemplate(draft.message).trim();
     if (!cleanMsg) { showToast("Enter the first message for this campaign", "danger"); return; }
     const fd = new FormData();
-    fd.append("file", draft.file); fd.append("name", draft.file.name);
+    const campName = draft.name.trim() || draft.file.name.replace(/\.csv$/i, "");
+    fd.append("file", draft.file); fd.append("name", campName);
     fd.append("first_template", cleanMsg);   // per-campaign message: 160 cap, no emoji/em-dash
     setUploading(true);
     try {
       const resp = await apiUpload<{ campaign?: { id?: string } }>("/ingestion/campaigns/upload", fd);
       const id = resp?.campaign?.id;
       if (id) setMeta(m => ({ ...m, [id]: { message: cleanMsg } }));
-      showToast("Campaign created: " + draft.file.name, "accent");
+      showToast("Campaign created: " + campName, "accent");
       setDraft(null); await loadCampaigns();
     } catch (e) { showToast((e instanceof Error && e.message) || "Upload failed", "danger"); }
     finally { setUploading(false); }
@@ -363,37 +356,62 @@ export default function LeadsTools() {
           </div>
         </div>
 
-        {/* New-campaign draft: load lead list -> enter message -> launch */}
-        {draft && (
-          <div className="mt-3.5 space-y-3 rounded-xl border border-accent/30 bg-accent/5 p-4">
-            <div className="text-sm font-bold text-ink">New campaign</div>
-            <div className="flex flex-wrap items-center gap-2">
-              <button type="button" onClick={pickDraftFile} className={outlineBtn}>{draft.fileName || "Load lead list (CSV)"}</button>
-              {draft.fileName && <span className="text-xs font-semibold text-success">✓ {draft.fileName}</span>}
-            </div>
-            <div>
-              <div className="mb-1 text-xs font-semibold text-ink-muted">First message for this campaign</div>
+        {/* New-campaign drawer (same look as the Auto Dialer's): list -> message -> launch */}
+        <Drawer open={!!draft} title="New campaign" icon="💬" onClose={() => setDraft(null)}
+          sub={<>Upload the list and pick the message. Texts go to the lead pool's agents when people reply YES.</>}
+          footer={<>
+            <button type="button" onClick={() => setDraft(null)} className={outlineBtn}>Cancel</button>
+            <button type="button" onClick={launchDraft} disabled={uploading || !draft?.file || !draft?.message.trim()} className={btnCls("success")}>
+              {uploading ? "Launching…" : "Launch campaign"}
+            </button>
+          </>}>
+          {draft && (<>
+            <DrawerSection icon="📄" title="The list" sub="CSV with a phone column — first name is used if present.">
+              <Field label="Campaign name">
+                <input value={draft.name} onChange={e => setDraft(d => (d ? { ...d, name: e.target.value } : d))} className={drawerCtl}
+                  placeholder={draft.fileName ? draft.fileName.replace(/\.csv$/i, "") : "e.g. Florida renewals — Dec"} />
+              </Field>
+              <Field label="CSV file" required plain>
+                <label className="flex cursor-pointer items-center gap-3 rounded-xl border border-dashed border-hairline bg-black/[0.03] px-3.5 py-3 text-sm hover:border-accent">
+                  <span aria-hidden className="text-lg">⬆️</span>
+                  <span className="min-w-0 flex-1 truncate text-ink">{draft.fileName || "Choose a .csv file"}</span>
+                  {draft.file && <span className="text-xs text-ink-faint">{(draft.file.size / 1024).toFixed(0)} KB</span>}
+                  <input type="file" accept=".csv,text/csv" className="hidden"
+                    onChange={e => { const f = e.target.files?.[0]; if (f) setDraft(d => (d ? { ...d, file: f, fileName: f.name } : d)); }} />
+                </label>
+              </Field>
+              <p className="text-[11px] text-ink-faint">Anyone on Do-Not-Call or already sold is never texted.</p>
+            </DrawerSection>
+            <DrawerSection icon="✍️" title="The message" sub="The first text everyone in this campaign gets." tone="accent2">
               {/* The approved library (same as the Auto Dialer / HealthSherpa) — pick, then edit below.
                   The library writes [Name]; this send path fills {first_name}. */}
-              <div className="mb-2">
-                <TemplatePicker hsOnlyWarnings={false}
-                  value={draft.message.replace(/\{first_name\}/g, "[Name]")}
-                  onPick={t => setDraft(d => (d ? { ...d, message: sanitizeTemplate(t.replace(/\[Name\]/g, "{first_name}")) } : d))} />
+              <TemplatePicker hsOnlyWarnings={false}
+                value={draft.message.replace(/\{first_name\}/g, "[Name]")}
+                onPick={t => setDraft(d => (d ? { ...d, message: sanitizeTemplate(t.replace(/\[Name\]/g, "{first_name}")) } : d))} />
+              <textarea rows={4} maxLength={CAMPAIGN_TMPL_MAX} value={draft.message}
+                onChange={e => setDraft(d => (d ? { ...d, message: sanitizeTemplate(e.target.value) } : d))}
+                placeholder="Enter the first text this campaign sends…" className={`${drawerCtl} mt-2 resize-y leading-relaxed`} />
+              <div className="mt-2 rounded-xl bg-accent/8 px-3 py-2">
+                <div className="mb-1 flex items-center justify-between text-[0.65rem] font-bold uppercase tracking-wide text-ink-faint">
+                  <span>Preview · Maria gets</span>
+                  <span>{draft.message.length}/{CAMPAIGN_TMPL_MAX}</span>
+                </div>
+                <p className="whitespace-pre-wrap text-[13px] leading-relaxed text-ink">{draft.message.replace(/\{first_name\}/g, "Maria") || "—"}</p>
               </div>
-              <textarea rows={3} maxLength={CAMPAIGN_TMPL_MAX} value={draft.message} onChange={e => setDraft(d => (d ? { ...d, message: sanitizeTemplate(e.target.value) } : d))} placeholder="Enter the first text this campaign sends…" className="w-full resize-y rounded-xl border border-hairline bg-white px-3 py-2.5 text-sm text-ink" />
-              <div className="mt-1 text-xs text-ink-faint">Use <code>{"{first_name}"}</code> for the lead's name. No emoji or dashes. {draft.message.length}/{CAMPAIGN_TMPL_MAX}</div>
-            </div>
+              <ul className="mt-1.5 space-y-0.5 text-[11px] text-ink-faint">
+                <li>{"{first_name}"} becomes each person's first name. No emoji or dashes, 160 characters max.</li>
+                {draft.message && !/\bstop\b/i.test(draft.message) && (
+                  <li className="font-semibold text-pending">No STOP line — add "STOP to opt out" (nothing adds it for you here).</li>
+                )}
+              </ul>
+            </DrawerSection>
             <div className="text-xs text-ink-muted">
               Sends through <span className="font-semibold text-ink">{activeTexting?.label || "the texting provider"}</span>
               {activeTexting && !activeTexting.ready && <span className="font-semibold text-danger"> (not set up — nothing will send)</span>}
               {" "}— change it in Settings → Texting.
             </div>
-            <div className="flex gap-2">
-              <button type="button" onClick={launchDraft} disabled={uploading} className={btnCls("success")}>{uploading ? "Launching…" : "Launch campaign"}</button>
-              <button type="button" onClick={() => setDraft(null)} className={outlineBtn}>Cancel</button>
-            </div>
-          </div>
-        )}
+          </>)}
+        </Drawer>
 
         <div className="mt-3.5 flex flex-col gap-3">
           {campaigns.length === 0 && <div className="text-sm text-ink-muted">No campaigns yet — upload a CSV to create one.</div>}
