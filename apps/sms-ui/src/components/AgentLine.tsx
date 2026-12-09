@@ -7,6 +7,7 @@ import { leadHungUpSound, leadOfferedSound } from "../lib/sound";
 import { closeLine, onLineState, openLine, setMuted, type LineState } from "../lib/voice";
 import { onSoundBlocked, playRemote } from "../lib/remoteSound";
 import { DetailGrid, LeadTypeBar, leadType, type DetailField } from "./LeadDetails";
+import CopyPhone from "./CopyPhone";
 
 /* YES-reply auto dialer — the agent's side. Mounted once in PortalShell.
 
@@ -504,7 +505,10 @@ export default function AgentLine() {
               </div>
               <div className="min-w-0">
                 <div style={{ fontSize: 20, fontWeight: 700, lineHeight: 1.15 }}>{pop.customer_name || "Unknown caller"}</div>
-                <div style={{ fontSize: 15, fontWeight: 600, color: "#5A6473", marginTop: 2 }}>{formatPhone(pop.phone_number)}</div>
+                <div className="flex flex-wrap items-center gap-2" style={{ fontSize: 15, fontWeight: 600, color: "#5A6473", marginTop: 2 }}>
+                  <span>{formatPhone(pop.phone_number)}</span>
+                  <CopyPhone phone={pop.phone_number} size="sm" />
+                </div>
                 {(pop.state || pop.address) && (
                   <div style={{ fontSize: 13, color: "#5A6473", marginTop: 2 }}>
                     <span aria-hidden>📍 </span>
