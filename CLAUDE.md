@@ -108,6 +108,11 @@ pages, `prefs-extras.js` / `services/error-boundary.js` (injected links), and
   leftover local READY_TO_CALL test leads make them check the wrong lead.
 - **Replies** (`service.on_inbound_sms`, `replies.classify`): YES / positive →
   dial list (`READY_TO_CALL`) if the dialer is on, else the regular pool as HOT.
+  **A YES goes to the first free agent in ANY system** (Stan, 2026-12-09): READY_TO_CALL leads are
+  also in the lead pool (`queue_service.pool_query` / `POOL_STATUSES`), offered first (oldest reply
+  first) to a Lead Manager agent while the dialer may call them for a dialer agent — both claim with
+  a conditional update (READY_TO_CALL -> DIALING / -> ASSIGNED), so never two agents. A YES on an
+  open popup stays with that agent. A pool Pass / release puts it back as QUEUED (pool only).
   STOP / not interested / abusive / wrong number / **any link** (`replies.has_link`,
   2026-11-24; emails aren't links) → Do-Not-Call. A reply to a
   **HealthSherpa** text campaign is taken out first and never reaches this logic

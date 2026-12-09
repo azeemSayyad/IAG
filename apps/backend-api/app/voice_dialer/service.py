@@ -3,8 +3,8 @@
 Flow (spec: "Automation Spec: YES-Reply Auto Dialer with Screen Pop"):
 
   1. A client texts YES  -> on_inbound_sms(): the lead (matched by PHONE) becomes
-     READY_TO_CALL. READY_TO_CALL is not QUEUED, so the regular pool / offer
-     popup never sees it.
+     READY_TO_CALL. Lead Manager agents can take it too (queue_service.pool_query):
+     whichever system has a free agent first gets it (Stan, 2026-12-09).
   2. tick()  -> claims a ready lead (READY_TO_CALL -> DIALING is the lock: one
      lead, one call, one agent) and dials it from the number the client texted,
      with machine detection on. Pacing is fixed at ONE call per free agent on
@@ -494,21 +494,11 @@ def on_inbound_sms(
                 lead.disposition = None
                 lead.dispositioned_at = None
                 result = "yes_to_pool"
-        elif lead.status == "ASSIGNED" and s.enabled and telnyx.available():
-            # Sitting in someone's unaccepted "New lead" popup: nobody is working
-            # it yet, so the YES wins — pull the offer back and dial them.
-            if lead.assigned_agent_id:
-                holder = qs._get_or_create_agent(db, tenant_id, str(lead.assigned_agent_id))
-                if str(holder.current_lead_id) == str(lead.id):
-                    holder.current_lead_id = None
-                events.append(_evt("agent", lead.assigned_agent_id, "sms:queue_updated", {"reason": "offer_reclaimed_for_call"}))
-            lead.status = "READY_TO_CALL"
-            lead.next_dial_at = now + timedelta(seconds=_reply_delay(s))
-            lead.dial_attempts = 0
-            lead.assigned_agent_id = None
-            result = "ready_to_call"
         elif lead.status in ("IN_PROGRESS", "ASSIGNED", "DIALING"):
-            result = "yes_already_active"  # someone has them / a call is already in flight
+            # Someone has them (a popup is up on a free agent's screen counts: a YES
+            # goes to the first free agent in any system — Stan, 2026-12-09) or a
+            # call is already in flight.
+            result = "yes_already_active"
         elif s.enabled and telnyx.available():
             lead.status = "READY_TO_CALL"
             # The owner's "don't ring them the very second they reply" pause.
@@ -532,10 +522,13 @@ def on_inbound_sms(
     if lead.assigned_agent_id:
         events.append(_evt("agent", lead.assigned_agent_id, "sms:new_message", payload))
     events.append(_evt("tenant", tenant_id, "sms:queue_updated", {"reason": "voice_inbound"}))
-    if lead.status == "QUEUED" and kind not in replies.NEGATIVE_KINDS:
+    if lead.status in qs.POOL_STATUSES and kind not in replies.NEGATIVE_KINDS:
+        # A free Lead Manager agent gets it at once; a dialer agent gets it on the
+        # dialer's tick — whichever claims it first.
         _d, ev = qs.assign_next(db, tenant_id)
         events += ev
-    if result == "ready_to_call":
+        db.refresh(lead)
+    if result == "ready_to_call" and lead.status == "READY_TO_CALL":
         delay = _reply_delay(s)
         if delay:
             _tick_later(str(tenant_id), delay)
@@ -1084,6 +1077,7 @@ def _reclaim_offers(db: Session, tenant_id) -> list[dict]:
             SmsQueueAgent.status == "AVAILABLE",
             SmsQueueAgent.voice_leg_uuid.isnot(None),
             SmsLead.status == "ASSIGNED",
+            SmsLead.yes_at.is_(None),  # a YES already in front of an agent stays there
         )
         .all()
     )

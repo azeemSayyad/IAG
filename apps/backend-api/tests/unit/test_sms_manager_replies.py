@@ -120,3 +120,79 @@ def test_a_newer_auto_dialer_text_takes_the_number_back(env):
     _text(db, tid, "AGENT", ago_min=5)          # inbox text from the Auto Dialer
     res, lead = _reply(db, tid, "YES")
     assert res["result"] == "ready_to_call" and lead.status == "READY_TO_CALL"
+
+
+# ---- A YES goes to the first free agent in ANY system (Stan, 2026-12-09) ----
+
+def test_dialer_yes_pops_up_for_a_free_lead_manager_agent(env):
+    """Auto Dialer on, nobody on the dialer: the YES must not sit in "Waiting to call"."""
+    db, tid = env
+    u = _agent_in_queue(db, tid)
+    _text(db, tid, "AGENT")
+    res, lead = _reply(db, tid, "YES")
+    db.refresh(lead)
+    assert res["result"] == "ready_to_call"
+    assert lead.status == "ASSIGNED" and str(lead.assigned_agent_id) == str(u.id)
+
+
+def test_waiting_yes_reaches_an_agent_who_joins_later(env):
+    from app.sms_queue.services import queue_service as qs
+
+    db, tid = env
+    _text(db, tid, "AGENT")
+    _res, lead = _reply(db, tid, "YES")
+    assert lead.status == "READY_TO_CALL"
+    u = _agent_in_queue(db, tid)
+    qs.assign_next(db, tid)
+    db.refresh(lead)
+    assert lead.status == "ASSIGNED" and str(lead.assigned_agent_id) == str(u.id)
+
+
+def test_yes_is_offered_before_uploaded_list_rows(env):
+    from app.models.sms import SmsLead
+    from app.sms_queue.services import queue_service as qs
+
+    db, tid = env
+    db.add(SmsLead(tenant_id=tid, phone_number="+13055550777", status="QUEUED", source="CSV_DIRECT",
+                   created_at=datetime.now(timezone.utc) - timedelta(days=2)))
+    _text(db, tid, "AGENT")
+    _res, lead = _reply(db, tid, "YES")
+    assert qs._next_queued_lead(db, tid).id == lead.id
+
+
+def test_a_lead_the_dialer_claimed_is_never_offered(env):
+    from app.models.sms import SmsLead
+    from app.sms_queue.services import queue_service as qs
+
+    db, tid = env
+    _text(db, tid, "AGENT")
+    _res, lead = _reply(db, tid, "YES")
+    picked = qs._next_queued_lead(db, tid)
+    assert picked.id == lead.id
+    # The dialer wins the race between the pool reading it and claiming it.
+    db.query(SmsLead).filter(SmsLead.id == lead.id).update({"status": "DIALING"}, synchronize_session=False)
+    _agent_in_queue(db, tid)
+    orig = qs._next_queued_lead
+    qs_next = lambda *a, **k: picked  # noqa: E731 - the stale read
+    try:
+        qs._next_queued_lead = qs_next
+        events = qs._try_assign(db, tid)
+    finally:
+        qs._next_queued_lead = orig
+    db.refresh(lead)
+    assert lead.status == "DIALING" and lead.assigned_agent_id is None
+    assert not [e for e in events if e["event"] == "sms:lead_assigned"]
+
+
+def test_yes_on_an_open_popup_stays_with_that_agent(env):
+    db, tid = env
+    u = _agent_in_queue(db, tid)
+    _text(db, tid, SMS_MANAGER_SENDER)
+    _res, lead = _reply(db, tid, "who is this?")
+    db.refresh(lead)
+    assert lead.status == "ASSIGNED"
+    _text(db, tid, "AGENT", ago_min=0)
+    res, lead = _reply(db, tid, "YES")
+    db.refresh(lead)
+    assert res["result"] == "yes_already_active"
+    assert lead.status == "ASSIGNED" and str(lead.assigned_agent_id) == str(u.id)

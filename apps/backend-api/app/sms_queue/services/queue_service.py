@@ -181,9 +181,17 @@ def _passed_lead_ids(db: Session, tenant_id: str, user_id) -> set[str]:
     return {str(lid) for lid, created in rows if created is None or created >= cutoff}
 
 
+POOL_STATUSES = ("QUEUED", "READY_TO_CALL")
+
+
 def pool_query(db: Session, tenant_id: str, include_paused: bool = False):
     """THE lead pool: every QUEUED lead an agent may be handed. Every pool view,
     count and the assigner read it through here so they can never disagree.
+
+    YES replies waiting on the Auto Dialer (READY_TO_CALL) are in it too: a YES goes
+    to whichever agent is free first, a dialer agent (called) or a Lead Manager agent
+    (popup) (Stan, 2026-12-09). Both claim with a conditional update, so one lead
+    never reaches two agents.
 
     Two things keep a QUEUED row OUT of the pool:
       * its list (sms_pool_batches) is PAUSED on the SMS Manager — the leads
@@ -201,7 +209,7 @@ def pool_query(db: Session, tenant_id: str, include_paused: bool = False):
     )
     q = db.query(SmsLead).filter(
         SmsLead.tenant_id == tenant_id,
-        SmsLead.status == "QUEUED",
+        SmsLead.status.in_(POOL_STATUSES),
         not_(and_(SmsLead.source == "CSV_DIRECT", already_worked)),
     )
     if not include_paused:
@@ -213,20 +221,21 @@ def pool_query(db: Session, tenant_id: str, include_paused: bool = False):
 
 
 def pool_order(db: Session, tenant_id: str, rows: list) -> list:
-    """Serving order. A lead who texted back (REPLY) always comes first — a live
-    reply is worth more than a cold list row. Then the uploaded lists STRICTLY in
-    the order set on the SMS Manager (one list is used up before the next), and
-    oldest-first inside each list."""
+    """Serving order. A lead who texted back (REPLY, or any lead that replied YES)
+    always comes first, oldest reply first — a live reply is worth more than a cold
+    list row. Then the uploaded lists STRICTLY in the order set on the SMS Manager
+    (one list is used up before the next), and oldest-first inside each list."""
     prio = {
         bid: (p if p is not None else 10**9)
         for bid, p in db.query(SmsPoolBatch.id, SmsPoolBatch.priority)
         .filter(SmsPoolBatch.tenant_id == tenant_id).all()
     }
-    return sorted(rows, key=lambda l: (
-        0 if (l.source or "REPLY") == "REPLY" else 1,
-        prio.get(l.batch_id, 10**9) if l.batch_id else 10**9,
-        l.created_at,
-    ))
+    def key(l):
+        if (l.source or "REPLY") == "REPLY" or l.status == "READY_TO_CALL":
+            return (0, 0, l.yes_at or l.created_at)
+        return (1, prio.get(l.batch_id, 10**9) if l.batch_id else 10**9, l.created_at)
+
+    return sorted(rows, key=key)
 
 
 def _drop_sold(db: Session, tenant_id: str, rows: list[SmsLead]) -> list[SmsLead]:
@@ -322,8 +331,18 @@ def _try_assign(db: Session, tenant_id: str, exclude_user_id: str | None = None)
         )
         if not lead:
             continue
-        lead.status = "ASSIGNED"
-        lead.assigned_agent_id = agent.user_id
+        # The lock: a YES lead can be claimed by the dialer at the same moment
+        # (READY_TO_CALL -> DIALING), so only move it if nobody else did.
+        claimed = (
+            db.query(SmsLead)
+            .filter(SmsLead.id == lead.id, SmsLead.status == lead.status)
+            .update({"status": "ASSIGNED", "assigned_agent_id": agent.user_id, "updated_at": _now()},
+                    synchronize_session=False)
+        )
+        if claimed != 1:
+            db.expire(lead)
+            continue
+        db.refresh(lead)
         agent.current_lead_id = lead.id
         db.flush()
         events.append(_evt("agent", agent.user_id, "sms:lead_assigned", _lead_dict(lead)))
