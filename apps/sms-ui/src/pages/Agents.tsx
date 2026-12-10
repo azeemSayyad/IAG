@@ -146,10 +146,10 @@ function StatusCell({ live, now }: { live: Live | null; now: number }) {
   const c = live.call;
   return (
     <div className="min-w-0">
-      <span className={`inline-block rounded-full px-2 py-0.5 text-[0.7rem] font-bold ${TONE[live.state]}`}>
+      <span className={`inline-block whitespace-nowrap rounded-full px-2 py-0.5 text-[0.7rem] font-bold ${TONE[live.state]}`}>
         {live.label}{live.since ? ` · ${since(live.since, now)}` : ""}
       </span>
-      <div className="mt-0.5 truncate text-xs text-ink-muted">
+      <div className="mt-1 max-w-[15rem] truncate text-xs text-ink-muted">
         {c ? <>{c.kind_label} · {c.client || c.phone}</>
           : live.state === "break" ? (live.reason || "No break reason")
           : live.state === "finishing" ? <>Choosing the result{live.client ? ` for ${live.client}` : ""}</>
@@ -164,12 +164,22 @@ function StatusCell({ live, now }: { live: Live | null; now: number }) {
 
 function PresenceCell({ p, now }: { p: Presence | null; now: number }) {
   if (!p) return <span className="text-xs text-ink-faint">Never seen</span>;
-  if (!p.on_portal) return <span className="text-xs text-ink-faint">Not on the portal · {ago(p.seen_at, now)}</span>;
+  if (!p.on_portal) {
+    return (
+      <div className="text-xs text-ink-faint">
+        <div>Not on the portal</div>
+        <div>{ago(p.seen_at, now)}</div>
+      </div>
+    );
+  }
   return (
-    <span className="text-xs text-ink">
-      <b className="font-semibold">{pageName(p)}</b>
-      <span className="text-ink-muted"> · {ago(p.seen_at, now)}{p.visible ? "" : " · tab in background"}</span>
-    </span>
+    <div className="text-xs">
+      <div className="flex items-center gap-1.5 font-semibold text-ink">
+        <span className={`h-1.5 w-1.5 rounded-full ${p.visible ? "bg-success" : "bg-ink-faint"}`} />
+        {pageName(p)}
+      </div>
+      <div className="text-ink-muted">{ago(p.seen_at, now)}{p.visible ? "" : " · in background"}</div>
+    </div>
   );
 }
 
@@ -188,7 +198,7 @@ function ListenButton({ row, available }: { row: Row; available: boolean }) {
     : !canHear ? "No phone line open — nothing to listen to" : "";
   return (
     <span className="inline-flex flex-col items-end">
-      <button className={btnGhost} disabled={!!why || !!st.starting} title={why || "Hear this agent now, between calls and during them. Nobody hears you."}
+      <button className={`${btnGhost} whitespace-nowrap`} disabled={!!why || !!st.starting} title={why || "Hear this agent now, between calls and during them. Nobody hears you."}
         onClick={() => startAgentMonitor(row.user_id)}>
         {st.starting === key ? "Connecting…" : "🎧 Listen"}
       </button>
@@ -554,12 +564,17 @@ function WorkCell({ row, onChanged, onError }: { row: Row; onChanged: () => void
     <div>
       <select value={value} disabled={busy} onChange={(e) => pick(e.target.value)}
         title={w?.set_by ? `Set by ${w.set_by}${w.set_at ? ` · ${time(w.set_at)}` : ""}` : "Which systems they can use in Lead Manager"}
-        className={`rounded-lg border px-1.5 py-1 text-xs font-semibold ${value === "both" ? "border-hairline bg-white text-ink" : "border-pending/40 bg-pending/10 text-pending"}`}>
+        className={`w-48 rounded-lg border px-2 py-1.5 text-xs font-semibold ${value === "both" ? "border-hairline bg-white text-ink" : "border-pending/40 bg-pending/10 text-pending"}`}>
         {WORK_CHOICES.map(([k, label]) => <option key={k} value={k}>{label}</option>)}
       </select>
     </div>
   );
 }
+
+// Table cells: one line each, sized to their content; the table scrolls sideways.
+const TH = "border-b border-hairline bg-[#f7f8fb] px-3 py-2.5 align-bottom";
+const TD = "border-b border-hairline-soft px-3 py-3 align-middle group-hover:bg-[#f7f8fb]";
+const NUM = `${TD} whitespace-nowrap text-right tabular-nums`;
 
 const ORDER: Live["state"][] = ["on_call", "dialing", "finishing", "working", "listening", "waiting", "break", "offline"];
 
@@ -661,64 +676,67 @@ export default function Agents() {
         </div>
         {!list ? <p className="py-8 text-center text-sm text-ink-muted">{err ? "" : "Loading…"}</p>
           : !rows.length ? <p className="py-8 text-center text-sm text-ink-muted">Nobody to show.</p> : (
-          <div className="overflow-x-auto">
-            <table className="w-full min-w-[1100px] text-left text-sm">
+          <>
+          <div className="overflow-x-auto rounded-xl border border-hairline bg-white">
+            <table className="w-max min-w-full border-separate border-spacing-0 text-left text-sm">
               <thead>
-                <tr className="text-[0.7rem] font-bold uppercase tracking-wide text-ink-faint">
-                  <th className="py-2 pr-3">Person</th>
-                  <th className="py-2 pr-3">Right now</th>
-                  <th className="py-2 pr-3" title="Turn Leads or Dialer off for them, just for today or until you change it">Can use</th>
-                  <th className="py-2 pr-3">Portal page</th>
-                  <th className="py-2 pr-3 text-right">Calls</th>
-                  <th className="py-2 pr-3 text-right" title="Real conversations: 30 seconds or longer, not a voicemail">Talked</th>
-                  <th className="py-2 pr-3 text-right" title="Voicemails that reached the agent (hung up by the detector or marked Voicemail)">Voicemails</th>
-                  <th className="py-2 pr-3 text-right" title="Under 30 seconds: hung up on the hello, wrong person…">Short</th>
-                  <th className="py-2 pr-3 text-right">Talk time</th>
-                  <th className="py-2 pr-3 text-right">Sales</th>
-                  <th className="py-2 pr-3 text-right">Appts</th>
-                  <th className="py-2 pr-3 text-right">Breaks</th>
-                  <th className="py-2 pr-3 text-right">Leads</th>
-                  <th className="py-2 text-right">Listen · Documents · Log out</th>
+                <tr className="whitespace-nowrap text-[0.68rem] font-bold uppercase tracking-wide text-ink-faint">
+                  <th className={`${TH} sticky left-0 z-20 min-w-[13rem] bg-[#f7f8fb]`}>Person</th>
+                  <th className={`${TH} min-w-[13rem]`}>Right now</th>
+                  <th className={TH} title="Turn Leads or Dialer off for them, just for today or until you change it">Can use</th>
+                  <th className={`${TH} min-w-[10rem]`}>Portal page</th>
+                  <th className={`${TH} text-right`}>Calls</th>
+                  <th className={`${TH} text-right`} title="Real conversations: 30 seconds or longer, not a voicemail">Talked</th>
+                  <th className={`${TH} text-right`} title="Voicemails that reached the agent (hung up by the detector or marked Voicemail)">Voicemails</th>
+                  <th className={`${TH} text-right`} title="Under 30 seconds: hung up on the hello, wrong person…">Short</th>
+                  <th className={`${TH} text-right`}>Talk time</th>
+                  <th className={`${TH} text-right`}>Sales</th>
+                  <th className={`${TH} text-right`}>Appts</th>
+                  <th className={`${TH} text-right`}>Breaks</th>
+                  <th className={`${TH} text-right`}>Leads</th>
+                  <th className={`${TH} sticky right-0 z-20 bg-[#f7f8fb] text-right shadow-[-8px_0_12px_-10px_rgba(0,0,0,0.25)]`}>Actions</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-hairline-soft">
+              <tbody>
                 {rows.map((r) => (
-                  <tr key={r.user_id} className="cursor-pointer align-top hover:bg-black/[0.03]" onClick={() => setOpen(r.user_id)}>
-                    <td className="py-2 pr-3">
-                      <div className="font-semibold text-ink">{r.name}</div>
-                      <div className="text-xs text-ink-muted">{r.role_label}{r.legacy ? " (legacy)" : ""}</div>
+                  <tr key={r.user_id} className="group cursor-pointer" onClick={() => setOpen(r.user_id)}>
+                    <td className={`${TD} sticky left-0 z-10 bg-white group-hover:bg-[#f7f8fb]`}>
+                      <div className="whitespace-nowrap font-semibold text-ink">{r.name}</div>
+                      <div className="whitespace-nowrap text-xs text-ink-muted">{r.role_label}{r.legacy ? " (legacy)" : ""}</div>
                     </td>
-                    <td className="max-w-[16rem] py-2 pr-3">
+                    <td className={TD}>
                       <StatusCell live={r.live} now={now} />
                       {r.logout_pending_at && (
-                        <div className="mt-0.5 text-[0.7rem] font-semibold text-danger">Logging out after this call</div>
+                        <div className="mt-1 whitespace-nowrap text-[0.7rem] font-semibold text-danger">⏳ Logging out after this call</div>
                       )}
                     </td>
-                    <td className="py-2 pr-3" onClick={(e) => e.stopPropagation()}>
+                    <td className={TD} onClick={(e) => e.stopPropagation()}>
                       <WorkCell row={r} onChanged={load} onError={setErr} />
                     </td>
-                    <td className="max-w-[14rem] py-2 pr-3"><PresenceCell p={r.presence} now={now} /></td>
-                    <td className="py-2 pr-3 text-right tabular-nums">{r.stats.calls}</td>
-                    <td className="py-2 pr-3 text-right tabular-nums font-semibold">{r.stats.talked}</td>
-                    <td className="py-2 pr-3 text-right tabular-nums text-ink-muted">{r.stats.voicemails ?? 0}</td>
-                    <td className="py-2 pr-3 text-right tabular-nums text-ink-muted">{r.stats.short_calls ?? 0}</td>
-                    <td className="py-2 pr-3 text-right tabular-nums">{dur(r.stats.talk_seconds)}</td>
-                    <td className="py-2 pr-3 text-right tabular-nums" title={`${r.stats.deals} logged · ${r.stats.marked_sale} calls marked Sale`}>
+                    <td className={`${TD} whitespace-nowrap`}><PresenceCell p={r.presence} now={now} /></td>
+                    <td className={NUM}>{r.stats.calls}</td>
+                    <td className={`${NUM} font-semibold`}>{r.stats.talked}</td>
+                    <td className={`${NUM} text-ink-muted`}>{r.stats.voicemails ?? 0}</td>
+                    <td className={`${NUM} text-ink-muted`}>{r.stats.short_calls ?? 0}</td>
+                    <td className={NUM}>{dur(r.stats.talk_seconds)}</td>
+                    <td className={NUM} title={`${r.stats.deals} logged · ${r.stats.marked_sale} calls marked Sale`}>
                       {r.stats.deals}{r.stats.marked_sale !== r.stats.deals ? <span className="text-xs text-ink-muted"> / {r.stats.marked_sale}</span> : null}
                     </td>
-                    <td className="py-2 pr-3 text-right tabular-nums">{r.stats.appointments}</td>
-                    <td className="py-2 pr-3 text-right tabular-nums">{r.stats.break_seconds ? dur(r.stats.break_seconds) : "—"}</td>
-                    <td className="py-2 pr-3 text-right tabular-nums">{r.stats.leads_worked}</td>
-                    <td className="py-2 text-right" onClick={(e) => e.stopPropagation()}>
-                      <div className="flex items-start justify-end gap-1.5">
+                    <td className={NUM}>{r.stats.appointments}</td>
+                    <td className={NUM}>{r.stats.break_seconds ? dur(r.stats.break_seconds) : "—"}</td>
+                    <td className={NUM}>{r.stats.leads_worked}</td>
+                    <td className={`${TD} sticky right-0 z-10 bg-white shadow-[-8px_0_12px_-10px_rgba(0,0,0,0.25)] group-hover:bg-[#f7f8fb]`}
+                      onClick={(e) => e.stopPropagation()}>
+                      <div className="flex items-center justify-end gap-1.5 whitespace-nowrap">
                         <ListenButton row={r} available={list.listen_available} />
-                        <button className={btnGhost} title="Hiring documents: add and download"
-                          onClick={() => setDocsFor({ id: r.user_id, name: r.name })}>📁 Documents</button>
+                        <button className={`${btnGhost} whitespace-nowrap`} title="Hiring documents: add and download"
+                          onClick={() => setDocsFor({ id: r.user_id, name: r.name })}>📁 Docs</button>
                         {r.logout_pending_at ? (
-                          <button className={btnGhost} title="They'll be logged out when their call is over: keep them signed in"
+                          <button className={`${btnGhost} whitespace-nowrap`} title="They'll be logged out when their call is over: keep them signed in"
                             onClick={() => cancelLogout(r)}>Cancel log out</button>
                         ) : (
-                          <button className={`${btnGhost} text-danger`} title="Sign them out of the portal (on a call: once it's over)"
+                          <button className="whitespace-nowrap rounded-lg border border-danger/30 bg-danger/5 px-3 py-1.5 text-xs font-semibold text-danger hover:bg-danger/10"
+                            title="Sign them out of the portal (on a call: once it's over)"
                             onClick={() => setLogoutFor(r)}>Log out</button>
                         )}
                       </div>
@@ -727,11 +745,14 @@ export default function Agents() {
                 ))}
               </tbody>
             </table>
+          </div>
+          <div>
             <p className="mt-2 text-[0.7rem] text-ink-faint">
               Calls = calls that reached the agent. Talked = real conversations (30 s or longer, not a voicemail); Voicemails and Short (under 30 s) are the rest. Talk time leaves voicemails out.
               Sales = sales logged (households) / calls marked Sale. Listening needs the agent's phone line open (Dialer mode in Lead Manager); you follow them from call to call.
             </p>
           </div>
+          </>
         )}
       </section>
 
