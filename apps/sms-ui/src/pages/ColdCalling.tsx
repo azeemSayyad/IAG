@@ -42,7 +42,7 @@ type Overview = {
     warmup_start: number; warmup_days: number };
   live: {
     agents_taking_calls: number; waiting: number; inbound_waiting: number; ringing: number; ratio: number;
-    lines_target: number; worst_abandon_pct: number; numbers_full: boolean;
+    lines_target: number; worst_abandon_pct: number; numbers_full: boolean; why_idle?: string | null;
     agents: LiveAgent[];
     capacity: { free: number; predial: number; on_call: number; wrapup: number };
     long_calls: { user_id: string; name: string; minutes: number }[];
@@ -1200,6 +1200,9 @@ export default function ColdCalling() {
           {live.inbound_waiting > 0 && <Pill tone="pending">A caller is waiting · dialing paused</Pill>}
           {live.worst_abandon_pct >= limit && <Pill tone="danger">A list is at {live.worst_abandon_pct}% abandoned</Pill>}
           {s.enabled && live.numbers_full && <Pill tone="danger">Every number is at today's limit · dialing waits</Pill>}
+          {s.enabled && live.why_idle && !live.numbers_full && live.inbound_waiting === 0 && (
+            <Pill tone="pending">Not dialing: {live.why_idle}</Pill>
+          )}
           {live.long_calls?.map((c) => (
             <Pill key={c.user_id} tone="danger">⏱ {c.name} on a call {c.minutes} min</Pill>
           ))}

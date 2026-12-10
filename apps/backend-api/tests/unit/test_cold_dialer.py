@@ -1604,3 +1604,14 @@ def test_our_test_phones_are_never_sold(env, monkeypatch):
     _sale(env, "(305) 555-3001")
     assert not is_sold(env.db, env.tenant, "+1 305 555 3000")      # test phone: sale ignored
     assert is_sold(env.db, env.tenant, "305-555-3001")
+
+
+def test_why_idle_names_the_yes_reply_holding_the_agent(env, monkeypatch):
+    """Stan, 2026-12-10 "dialer isn't dialing": the page now says why."""
+    env.agent("Bo", mode="both")
+    env.upload(4)
+    _yes_lead(env, monkeypatch)
+    from app.cold_dialer import lists
+
+    live = lists.overview(env.db, env.tenant)["live"]
+    assert "YES replies" in (live["why_idle"] or "")

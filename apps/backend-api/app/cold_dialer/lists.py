@@ -20,7 +20,7 @@ from sqlalchemy.orm import Session
 from app.cold_dialer import engine, schedule
 from app.compliance.sold import sold_numbers
 from app.models.cold_dialer import ColdLead, ColdList
-from app.models.sms import SmsDoNotCall, VoiceCallAttempt
+from app.models.sms import SmsDoNotCall, SmsLead, VoiceCallAttempt
 from app.sms_queue.services import pool_ingest
 from app.voice_dialer import replies, rules
 
@@ -588,6 +588,7 @@ def overview(db: Session, tenant_id: str, period: str = "today", date_from: str 
     )
     now = _now()
     numbers = number_health(db, s, now)
+    why_idle = idle_reason(db, tenant_id, s, cap, ratio, waiting, inbound_waiting, flying, numbers, now)
     db.commit()
     return {
         "settings": engine.settings_dict(s),
@@ -614,6 +615,8 @@ def overview(db: Session, tenant_id: str, period: str = "today", date_from: str 
             "agents": [a for a in vs._agents_board(db, tenant_id) if a["mode"] in ("cold", "both")],
             # every caller ID at today's cap or resting -> the dialer can't place a call
             "numbers_full": bool(numbers) and not any(n["usable"] for n in numbers),
+            # Why nothing is dialing although agents are free (None = dialing / nothing to say)
+            "why_idle": why_idle,
             "calls": [{
                 "id": str(a.id), "phone_number": a.phone_number, "status": a.status,
                 "seconds": int((now - a.created_at).total_seconds()) if a.created_at else 0,
@@ -641,6 +644,64 @@ def overview(db: Session, tenant_id: str, period: str = "today", date_from: str 
         "numbers": numbers,
         "numbers_by_carrier": numbers_by_carrier(db, s, now),
     }
+
+
+def idle_reason(db: Session, tenant_id, s, cap: dict, ratio: float, waiting: int, inbound_waiting: int,
+                flying: list, numbers: list, now: datetime) -> str | None:
+    """The one thing stopping the Power Dialer right now, in plain words — the same
+    gates engine._tick / _dial_some apply (Stan, 2026-12-10: "dialer isn't dialing")."""
+    import copy
+
+    from app.voice_dialer import carrier
+    from app.voice_dialer import service as vs
+
+    if not s.enabled:
+        return None
+    if not carrier.available():
+        return f"Calling isn't set up ({carrier.LABELS[carrier.active_name()]})"
+    if flying:
+        return None
+    if cap["free"] <= 0 and cap["predial"] <= 0:
+        return None if cap["total"] else "No agent is taking Power Dialer calls"
+    if inbound_waiting > 0:
+        return "A caller is on hold — dialing waits until an agent takes them"
+    if numbers and not any(n["usable"] for n in numbers):
+        return "Every caller ID is at today's limit or resting"
+    reserved = engine.reserve_for_yes(db, tenant_id, copy.deepcopy(cap))
+    if reserved["free"] <= 0 and reserved["predial"] <= 0:
+        due = (
+            db.query(SmsLead.phone_number, SmsLead.customer_name)
+            .filter(SmsLead.tenant_id == tenant_id, SmsLead.status == "READY_TO_CALL",
+                    (SmsLead.next_dial_at.is_(None)) | (SmsLead.next_dial_at <= now))
+            .limit(3).all()
+        )
+        who = ", ".join(f"{n or 'Unknown'} {p}" for p, n in due)
+        return ("Agents are kept free for YES replies the Auto Dialer is calling"
+                + (f" ({who})" if who else "") + " — Auto Dialer → Waiting to call")
+    if schedule.lines_target(reserved["free"], ratio, waiting, inbound_waiting, s.max_lines, reserved["predial"]) <= 0:
+        return None
+    base = (
+        db.query(ColdLead)
+        .join(ColdList, ColdList.id == ColdLead.list_id)
+        .filter(ColdLead.tenant_id == tenant_id, ColdLead.status.in_(("READY", "CALLBACK")),
+                ColdList.status == "RUNNING", ColdList.deleted_at.is_(None))
+    )
+    if base.count() == 0:
+        return "No list is running with people left to dial"
+    today = engine.today_et(now)
+    fresh = base.filter(ColdList.dnc_checked_on.isnot(None),
+                        ColdList.dnc_checked_on >= today - timedelta(days=schedule.DNC_SCRUB_DAYS))
+    if fresh.count() == 0:
+        return "The running lists need a Do-Not-Call check (Update on the list)"
+    if fresh.filter((ColdLead.next_dial_at.is_(None)) | (ColdLead.next_dial_at <= now)).count() == 0:
+        nxt = fresh.with_entities(func.min(ColdLead.next_dial_at)).scalar()
+        if nxt is not None:
+            from zoneinfo import ZoneInfo
+
+            at = nxt.astimezone(ZoneInfo("America/New_York")).strftime("%-I:%M %p ET")
+            return (f"Nobody can be called right now — next at {at} "
+                    "(9 am–8 pm in every time zone of their state, one attempt a day)")
+    return None
 
 
 def numbers_by_carrier(db: Session, s, now: datetime) -> dict:
