@@ -69,6 +69,8 @@ def answer(db: Session, data: dict, params: dict) -> tuple[list[dict], list[dict
             return service.abandon_script(service.get_settings(db, str(att.tenant_id)), att), []
         if att.status not in service.IN_FLIGHT:
             return [{"action": "talk", "text": "Goodbye."}], []  # voicemail / cancelled: we are hanging up
+        if settings.VOICE_HUMAN_GATE:
+            return service.gate_answer(db, att, leg, waited=params.get("w") == "1")
         if settings.VOICE_CONNECT_ON_ANSWER or not settings.VOICE_MACHINE_DETECTION:
             # Straight into the call room with an agent, in this very reply.
             # With detection on it keeps listening and may still pull them

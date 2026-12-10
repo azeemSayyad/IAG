@@ -175,6 +175,10 @@ class Settings(BaseSettings):
     # on pickup; a voicemail reaches the agent, who marks it "Voicemail" (back
     # on the dial list). Off by default until it has been proven on real calls.
     VOICE_MACHINE_DETECTION: bool = False
+    # Stan's voicemail PDF (2026-12-10): NO call reaches an agent until the detector
+    # said "person" (both dialers; detection forced on). No verdict within
+    # HUMAN_GATE_SECONDS, or "unknown" (silence / noise) = dropped as voicemail.
+    VOICE_HUMAN_GATE: bool = True
     VOICE_SIMULATE: bool = True         # dev only — never honoured in production
     # Text campaigns (Auto Dialer page): most texts per Eastern day across ALL
     # campaigns. T-Mobile caps our 10DLC brand (tier LOW) at 2,000/day; over it

@@ -329,8 +329,53 @@ def card_wait(att: VoiceCallAttempt | None, now: datetime | None = None) -> floa
         start = getattr(att, "answered_at", None) or att.connected_at
         left = cold_schedule.VOICEMAIL_DROP_SECONDS - ((now or _now()) - start).total_seconds()
         return round(max(0.0, left), 2)
+    if settings.VOICE_HUMAN_GATE and getattr(att, "amd", None) == "human":
+        return 0.0      # only a confirmed person was put through: show it at once
     left = CARD_DELAY_SECONDS - ((now or _now()) - att.connected_at).total_seconds()
     return round(max(0.0, left), 2)
+
+
+def gate_answer(db: Session, att: VoiceCallAttempt, leg: str, waited: bool) -> tuple[list[dict], list[dict]]:
+    """Auto Dialer answer URL with the human gate on (Stan's voicemail PDF,
+    2026-12-10): silence until the detector says "person" (its event bridges
+    them by transfer); a person already confirmed = bridged in this reply; no
+    verdict within HUMAN_GATE_SECONDS = dropped as voicemail and retried later."""
+    from app.cold_dialer import schedule as cold_schedule
+
+    now = _now()
+    att.call_uuid = att.call_uuid or leg
+    if att.status in ("DIALING", "RINGING"):
+        att.status = "ANSWERED"
+    att.answered_at = att.answered_at or now
+    if att.amd == "human":
+        script: list[dict] = []
+        events = connect_human(db, att, script_out=script)
+        return (script or hold_script(att)), events
+    left = cold_schedule.HUMAN_GATE_SECONDS - (now - att.answered_at).total_seconds()
+    if left > 0.3:
+        db.commit()
+        return [{"action": "pause", "length": max(1, round(left))},
+                {"action": "redirect", "url": _url("answer", leg="customer", a=att.id, w=1)}], []
+    db.flush()
+    db.refresh(att, with_for_update=True)       # a "person" verdict landing now wins
+    if att.status == "CONNECTED":
+        db.commit()
+        return room_only_script(att), []
+    if att.amd == "human" and att.status in IN_FLIGHT:
+        script = []
+        events = connect_human(db, att, script_out=script)
+        return (script or hold_script(att)), events
+    if att.status not in IN_FLIGHT:
+        db.commit()
+        return [], []
+    att.status = "MACHINE"
+    att.amd = "unknown"
+    att.error = "no person confirmed"
+    att.ended_at = now
+    db.commit()
+    events = _requeue(db, _lead_of(db, att), get_settings(db, str(att.tenant_id)))
+    db.commit()
+    return [], events      # empty reply = the call ends
 
 
 def early_voicemail(att: VoiceCallAttempt, now: datetime | None = None) -> bool:
@@ -1036,6 +1081,7 @@ def _tick(db: Session, tenant_id) -> list[dict]:
                 answer_url=_url("answer", leg="customer", a=att.id),
                 event_url=_url("event", a=att.id),
                 ring_seconds=s.ring_seconds,
+                detect=True if settings.VOICE_HUMAN_GATE else None,   # the gate needs a verdict
             )
             db.commit()
         except Exception as exc:
@@ -1616,6 +1662,11 @@ def on_call_event(db: Session, att: VoiceCallAttempt, payload: dict) -> list[dic
             att.status = "ANSWERED"
             att.answered_at = now
         db.commit()
+        if settings.VOICE_HUMAN_GATE:
+            # Gate (Stan's voicemail PDF): the answer URL holds them in silence
+            # until "person" (gate_answer); open the connection the bridge needs.
+            carrier.warm()
+            return []
         if not settings.VOICE_MACHINE_DETECTION:
             # No detection: the answer webhook (asked at pickup) bridges them in
             # its own reply. A transfer from here would race it.
@@ -1629,6 +1680,15 @@ def on_call_event(db: Session, att: VoiceCallAttempt, payload: dict) -> list[dic
         # bridge will need, so it is warm when "human" lands.
         carrier.warm()
         return []
+    if status == "unknown":
+        # The detector couldn't tell (silence / noise): with the gate on only a
+        # confirmed person reaches an agent — same as a voicemail.
+        status = "machine" if settings.VOICE_HUMAN_GATE else "human"
+        if status == "machine" and att.status in IN_FLIGHT:
+            att.error = "no person confirmed"
+    if status == "human" and settings.VOICE_HUMAN_GATE:
+        db.flush()
+        db.refresh(att, with_for_update=True)   # vs the gate's timer (gate_answer)
     if status in ("human", "machine"):
         att.amd = status   # kept for the detector's numbers
     if status == "human":

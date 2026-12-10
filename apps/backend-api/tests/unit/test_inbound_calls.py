@@ -480,3 +480,51 @@ def test_pool_never_offers_a_sold_number(env):
     env.db.flush()
     assert qs._next_queued_lead(env.db, env.tenant) is None
     assert sold.status == "DISPOSITIONED" and sold.disposition == "ALREADY_SOLD"
+
+
+# ---- Stan's voicemail PDF (2026-12-10): no call reaches an agent until "person" ----------------
+
+def _auto_call(env, phone):
+    from app.models.sms import SmsLead, VoiceCallAttempt
+
+    lead = SmsLead(tenant_id=env.tenant, phone_number=phone, status="DIALING", priority="HOT")
+    env.db.add(lead)
+    env.db.flush()
+    att = VoiceCallAttempt(tenant_id=env.tenant, sms_lead_id=lead.id, phone_number=phone,
+                           direction="outbound", status="RINGING", call_uuid="leg-gate-" + phone[-4:])
+    env.db.add(att)
+    env.db.flush()
+    return lead, att
+
+
+def test_auto_dialer_gate_holds_until_a_person_is_confirmed(env, monkeypatch):
+    from app.voice_dialer import webhooks
+
+    monkeypatch.setattr(service.settings, "VOICE_HUMAN_GATE", True)
+    amy, _ = env.agent("Amy")
+    lead, att = _auto_call(env, "+13055550911")
+    script, _ = webhooks.answer(env.db, {"uuid": att.call_uuid}, {"leg": "customer", "a": str(att.id)})
+    assert [s["action"] for s in script] == ["pause", "redirect"] and "w=1" in script[1]["url"]
+    assert att.status == "ANSWERED" and att.agent_user_id is None
+    service.on_call_event(env.db, att, {"status": "human", "uuid": att.call_uuid})
+    assert att.status == "CONNECTED" and str(att.agent_user_id) == str(amy.id)
+    assert service.card_wait(att) == 0                                 # confirmed: card at once
+
+
+def test_auto_dialer_gate_drops_no_verdict_and_unknown(env, monkeypatch):
+    from datetime import timedelta
+
+    from app.voice_dialer import webhooks
+
+    monkeypatch.setattr(service.settings, "VOICE_HUMAN_GATE", True)
+    env.agent("Amy")
+    lead, att = _auto_call(env, "+13055550912")
+    att.answered_at = datetime.now(timezone.utc) - timedelta(seconds=6)
+    env.db.flush()
+    script, _ = webhooks.answer(env.db, {"uuid": att.call_uuid}, {"leg": "customer", "a": str(att.id), "w": "1"})
+    assert script == [] and att.status == "MACHINE" and att.agent_user_id is None
+    assert att.error == "no person confirmed" and lead.status != "IN_PROGRESS"
+
+    lead2, att2 = _auto_call(env, "+13055550913")
+    service.on_call_event(env.db, att2, {"status": "unknown", "uuid": att2.call_uuid})
+    assert att2.status == "MACHINE" and att2.agent_user_id is None and att2.call_uuid in env.hangups

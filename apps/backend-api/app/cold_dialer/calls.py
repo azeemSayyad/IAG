@@ -34,6 +34,7 @@ from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.cold_dialer import engine, schedule
+from app.core.config import settings
 from app.models.cold_dialer import ColdLead, ColdList
 from app.models.sms import SmsLead, SmsQueueAgent, VoiceCallAttempt
 from app.sms_queue.services import queue_service as qs
@@ -208,16 +209,33 @@ def on_answer(db: Session, att: VoiceCallAttempt, leg: str, waited: bool = False
     from app.voice_dialer import service
 
     att.call_uuid = att.call_uuid or leg
-    if att.status in engine.IN_FLIGHT and not waited and att.amd != "human":
+    gate = settings.VOICE_HUMAN_GATE
+    if att.status in engine.IN_FLIGHT and att.amd != "human" and (gate or not waited):
         now = _now()
         att.answered_at = att.answered_at or now
-        left = schedule.ANSWER_WAIT_SECONDS - (now - att.answered_at).total_seconds()
+        wait = schedule.HUMAN_GATE_SECONDS if gate else schedule.ANSWER_WAIT_SECONDS
+        left = wait - (now - att.answered_at).total_seconds()
         if left > 0.3:
             att.amd = att.amd or "waiting"
             db.commit()
             return [{"action": "pause", "length": max(1, round(left))},
                     {"action": "redirect", "url": service._url("answer", leg="cold", a=att.id, w=1)}], []
+        if gate:
+            return _not_confirmed(db, att)
     return _put_through(db, att, reply=True)
+
+
+def _not_confirmed(db: Session, att: VoiceCallAttempt) -> tuple[list[dict], list[dict]]:
+    """The gate's time is up and the detector never said "person" (silence,
+    noise, no verdict): dropped as voicemail, never given to an agent. Locked,
+    so a "person" verdict landing right now wins instead."""
+    db.flush()
+    db.refresh(att, with_for_update=True)
+    if att.amd == "human" or att.status not in engine.IN_FLIGHT:
+        return _put_through(db, att, reply=True)
+    att.amd = "unknown"
+    att.error = "no person confirmed"
+    return [], _voicemail(db, att)
 
 
 def _put_through(db: Session, att: VoiceCallAttempt, reply: bool) -> tuple[list[dict], list[dict]]:
@@ -369,7 +387,20 @@ def on_event(db: Session, att: VoiceCallAttempt, payload: dict) -> list[dict]:
     if status == "started":
         db.commit()
         return []
+    if status == "unknown":
+        # The detector couldn't tell (silence / noise). Gate on: only a confirmed
+        # person reaches an agent, so it's dropped like a voicemail.
+        if settings.VOICE_HUMAN_GATE:
+            if att.status in engine.IN_FLIGHT:
+                att.amd = "unknown"
+                att.error = "no person confirmed"
+                return _voicemail(db, att)
+            db.commit()
+            return []
+        status = "human"
     if status == "human":
+        db.flush()
+        db.refresh(att, with_for_update=True)   # vs the gate's timer (_not_confirmed)
         waiting = att.amd == "waiting"
         att.amd = "human"
         if waiting and att.status in engine.IN_FLIGHT:

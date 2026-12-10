@@ -49,6 +49,15 @@ SLUG = "signalwire"  # our webhook path segment: /api/v1/voice/signalwire/...
 TIMEOUT = httpx.Timeout(8.0, connect=3.0)
 TOKEN_HOURS = 12            # a browser token lasts the shift (SignalWire's default is 2 h)
 MACHINE_WORDS = 3           # Stan's voicemail PDF: default 6 is too slow
+# Stan's voicemail PDF, layer 1 (2026-12-10): verdict within 5 s at most; a short
+# greeting already counts as a machine; a person's "hello" + 0.9 s quiet = human;
+# 3 s of silence first = unknown (dropped by the gate). Twilio-style names.
+AMD_TUNING = {
+    "MachineDetectionTimeout": "5",
+    "MachineDetectionSpeechThreshold": "1800",
+    "MachineDetectionSpeechEndThreshold": "900",
+    "MachineDetectionSilenceTimeout": "3000",
+}
 SUBSCRIBER_DOMAIN = "agents.iagplans.com"   # subscriber "email" = a stable reference, never mailed
 
 
@@ -320,8 +329,17 @@ def create_call(*, to: str, from_: str, answer_url: str, event_url: str, ring_se
         # (AnsweredBy human / machine_*) arrives as an event.
         form.update({"MachineDetection": "Enable", "AsyncAmd": "true",
                      "AsyncAmdStatusCallback": event_url, "AsyncAmdStatusCallbackMethod": "POST",
-                     "MachineWordsThreshold": str(MACHINE_WORDS)})
-    data = _request("POST", _laml("/Calls"), form=form)
+                     "MachineWordsThreshold": str(MACHINE_WORDS), **AMD_TUNING})
+    try:
+        data = _request("POST", _laml("/Calls"), form=form)
+    except SignalWireError as exc:
+        if exc.status not in (400, 422) or "MachineDetectionTimeout" not in form:
+            raise
+        # A tuning field refused: never lose the call over it — dial with the basics.
+        logger.warning("signalwire: AMD tuning refused (%s) — dialing without it", exc)
+        for k in AMD_TUNING:
+            form.pop(k, None)
+        data = _request("POST", _laml("/Calls"), form=form)
     sid = data.get("sid")
     if not sid:
         raise SignalWireError(f"create call: no sid in {str(data)[:200]}")

@@ -220,6 +220,13 @@ tick, every 10 min, production only — a local run never touches the live numbe
   gets there first, so on SignalWire `agent_call_script` asks for it too (SWML `recording_status_callback_event_type:
   cxml` = the form fields `normalize` reads). Browser SDK: ONE session only (`persistSession:false`,
   `skipRegister`, failed sign-in = disconnect) — a leftover session stole the line's media (stuck "connecting").
+- **Human gate** (Stan's voicemail PDF, 2026-12-10; `settings.VOICE_HUMAN_GATE`, default on): NO call reaches an
+  agent until the detector says "person" — both dialers, detection forced on. Pickup = silent `<Pause>` + redirect
+  (Auto: `service.gate_answer`; Power: `cold_dialer/calls.on_answer`); "human" = put through by transfer, card at
+  once; "machine" / "unknown" (AnsweredBy unknown = silence/noise) / no verdict in `schedule.HUMAN_GATE_SECONDS` (5)
+  = dropped as voicemail (`error` "no person confirmed"), retried like one. SignalWire AMD tuning `signalwire.AMD_TUNING`
+  (timeout 5 s, speech 1800 ms, speech-end 900 ms, silence 3 s; refused = dialed without it). Gate off = the older
+  2 s / 3 s rules below (most cold tests run gate-off). PDF layers 2-3 (speech-to-text keywords, beep) NOT built.
 - Verified live 2026-12-10 (local API + ngrok, fake customer = our own number): agent line, Auto Dialer call,
   answer -> bridged (agent hears the customer ~2 s after answer), back to own room, recording saved; the
   3-tries/24 h rule. Not verified: whisper/coach, inbound callers, Power Dialer, voicemail verdicts.

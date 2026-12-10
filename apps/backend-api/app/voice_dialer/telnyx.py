@@ -472,7 +472,9 @@ def normalize(data: dict) -> dict:
         out["to"] = str(data["To"]).removeprefix("sip:")
     answered_by = str(data.get("AnsweredBy") or "").lower()
     if answered_by:
-        out["status"] = "machine" if answered_by.startswith("machine") or answered_by == "fax" else "human"
+        # human / machine_* / fax / unknown (silence, noise: no verdict in the time allowed)
+        out["status"] = ("human" if answered_by == "human" else
+                         "unknown" if answered_by == "unknown" else "machine")
     elif data.get("CallStatus"):
         out["status"] = _STATUS.get(str(data["CallStatus"]).lower(), str(data["CallStatus"]).lower())
     dur = data.get("CallDuration") or data.get("DialCallDuration")

@@ -116,6 +116,11 @@ def env(monkeypatch):
     monkeypatch.setattr(engine, "_caller_id", lambda db, t, **kw: "+15615550100")
     monkeypatch.setattr(engine, "_now", lambda: clock["now"])
     monkeypatch.setattr(calls, "_now", lambda: clock["now"])
+    # Most tests below treat a pickup as a person (gate off = the fallback path);
+    # the human-gate tests switch it on (env.gate()).
+    from app.core.config import settings as _settings
+
+    monkeypatch.setattr(_settings, "VOICE_HUMAN_GATE", False)
     from app.voice_dialer import inbound as _inb
 
     monkeypatch.setattr(_inb, "_now", lambda: clock["now"])
@@ -1615,3 +1620,65 @@ def test_why_idle_names_the_yes_reply_holding_the_agent(env, monkeypatch):
 
     live = lists.overview(env.db, env.tenant)["live"]
     assert "YES replies" in (live["why_idle"] or "")
+
+
+# ---- the human gate (Stan's voicemail PDF, 2026-12-10) -----------------------------------
+
+@pytest.fixture
+def gated(env, monkeypatch):
+    from app.core.config import settings
+
+    monkeypatch.setattr(settings, "VOICE_HUMAN_GATE", True)
+    return env
+
+
+def test_gate_pickup_waits_up_to_5s_in_silence(gated):
+    att, script = _picked_up(gated)
+    assert [s["action"] for s in script] == ["pause", "redirect"] and script[0]["length"] == 5
+    assert att.amd == "waiting" and att.agent_user_id is None and gated.transfers == []
+
+
+def test_gate_no_verdict_in_5s_is_dropped_never_given_to_an_agent(gated):
+    att, _ = _picked_up(gated)
+    gated.clock["now"] += timedelta(seconds=2)
+    script, _ = gated.calls.on_answer(gated.db, att, att.call_uuid, waited=True)   # early redirect
+    assert script[0]["action"] == "pause" and att.status not in ("CONNECTED", "HOLDING")
+    gated.clock["now"] += timedelta(seconds=3)
+    script, _ = gated.calls.on_answer(gated.db, att, att.call_uuid, waited=True)
+    assert script == [] and att.status == "MACHINE" and att.agent_user_id is None
+    assert att.call_uuid in gated.hangups and att.error == "no person confirmed"
+    assert _lead(gated, att).status == "READY"            # dialed again later, like a voicemail
+
+
+def test_gate_unknown_verdict_is_dropped(gated):
+    att, _ = _picked_up(gated)
+    _ev(gated, att, "unknown")
+    assert att.status == "MACHINE" and att.agent_user_id is None and gated.transfers == []
+
+
+def test_gate_person_is_put_through_at_once_card_showing(gated):
+    from app.voice_dialer import service as vs
+
+    att, _ = _picked_up(gated)
+    gated.clock["now"] += timedelta(seconds=1)
+    _ev(gated, att, "human")
+    assert att.status == "CONNECTED" and att.call_uuid in gated.transfers
+    assert vs.card_wait(att, gated.clock["now"]) == 0
+    gated.clock["now"] += timedelta(seconds=5)
+    script, _ = gated.calls.on_answer(gated.db, att, att.call_uuid, waited=True)   # the timer, too late
+    assert att.status == "CONNECTED" and script and script[0]["action"] != "pause"
+
+
+def test_gate_nobody_free_a_person_still_waits_on_hold(gated):
+    att, _ = _picked_up(gated, free=False)
+    _ev(gated, att, "human")
+    assert att.status == "HOLDING"
+
+
+def test_answered_by_unknown_is_not_a_person():
+    from app.voice_dialer import telnyx
+
+    assert telnyx.normalize({"CallSid": "c", "AnsweredBy": "unknown"})["status"] == "unknown"
+    assert telnyx.normalize({"CallSid": "c", "AnsweredBy": "human"})["status"] == "human"
+    assert telnyx.normalize({"CallSid": "c", "AnsweredBy": "machine_start"})["status"] == "machine"
+    assert telnyx.normalize({"CallSid": "c", "AnsweredBy": "fax"})["status"] == "machine"
