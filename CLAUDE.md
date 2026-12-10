@@ -325,7 +325,7 @@ Manager on the Dialer when an admin put them on Power Dialer (or Both). Rules li
   a different one on day 3, kept day 4, switch day 5… (`schedule.keep_number`). A
   call-back uses the number they last heard.
 - **Number protection + laws** (spam-flag research, 2026-11-24, migration 081): each caller ID has a
-  daily cap (`number_daily_cap`, 50, max 100 — Stan 2026-12-10, migration 096; counts every dialer) with warm-up (new number 20/day →
+  daily cap (`number_daily_cap`, 50, max 200 — Stan 2026-12-10, migration 096; counts every dialer) with warm-up (new number 20/day →
   full cap over 14 days) and can be rested (`engine.NumberBook`, `POST /cold/numbers/rest`); a
   rejected/busy call ends the day's attempt (no 3 s redial); `dials_per_day` 2 or 3; FL/OK leads get
   ≤3 dials per rolling 24 h incl. callbacks (`schedule.wait_for_24h_limit`); a list dials only within
