@@ -702,12 +702,12 @@ def _queue_order():
 
 
 def telnyx_available() -> bool:
-    from app.voice_dialer import telnyx
+    from app.voice_dialer import carrier
 
-    return telnyx.available()
+    return carrier.available()
 
 
 def telnyx_simulating() -> bool:
-    from app.voice_dialer import telnyx
+    from app.voice_dialer import carrier
 
-    return telnyx.simulating()
+    return carrier.simulating()

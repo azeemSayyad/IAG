@@ -1,7 +1,8 @@
 import { api } from "./api";
 import { playRemote, watchRemote } from "./remoteSound";
 
-/* The agent's auto-dialer headset line (Telnyx WebRTC).
+/* The agent's auto-dialer headset line (the calling carrier's browser SDK:
+   SignalWire since 2026-12-10, Telnyx WebRTC before — the server says which).
 
    While an agent is Available, the browser holds ONE open call that sits in
    the agent's private room. When the dialer reaches a live person it
@@ -143,6 +144,141 @@ async function telnyxPhone(token: string): Promise<Phone> {
   };
 }
 
+/* SignalWire (@signalwire/js v4): the browser is a "subscriber"; the server
+   rings it through SignalWire's Calling API and it answers by itself. */
+type SwCall = {
+  id: string;
+  status: string;
+  direction: string;
+  status$: { subscribe(cb: (s: string) => void): { unsubscribe(): void } };
+  remoteStream$: { subscribe(cb: (s: MediaStream | null) => void): { unsubscribe(): void } };
+  localStream: MediaStream | null;
+  answer(o?: { audio?: boolean; video?: boolean }): void;
+  reject(): void;
+  hangup(): Promise<void>;
+  sendDigits(d: string): Promise<void>;
+};
+
+async function signalwirePhone(token: string): Promise<Phone> {
+  const { SignalWire, StaticCredentialProvider } = await import("@signalwire/js");
+  const c = new SignalWire(new StaticCredentialProvider({ token }));
+  let audio = document.getElementById("sw-remote-audio") as HTMLAudioElement | null;
+  if (!audio) {
+    audio = Object.assign(document.createElement("audio"), { id: "sw-remote-audio", autoplay: true });
+    audio.style.display = "none";
+    document.body.appendChild(audio);
+  }
+  const el = audio;
+  watchRemote(el);
+  const calls = new Map<string, SwCall>();
+  const seen = new Set<string>();
+  let waiting: ((id: string) => void)[] = [];
+
+  await Promise.race([
+    c.register(),
+    new Promise((_r, reject) => window.setTimeout(() => reject(new Error("SignalWire did not connect")), 15000)),
+  ]);
+
+  // The connection can blink while the SDK recovers; only a long outage drops the phone.
+  let lostTimer = 0;
+  (c as unknown as { isConnected$: SwCall["status$"] }).isConnected$.subscribe(((up: unknown) => {
+    window.clearTimeout(lostTimer);
+    if (up === false) lostTimer = window.setTimeout(() => sessionLost(), 10000);
+  }) as never);
+
+  c.session.incomingCalls$.subscribe(((list: SwCall[]) => {
+    for (const call of list) {
+      if (seen.has(call.id) || call.status !== "ringing") continue;
+      seen.add(call.id);
+      const take = waiting.shift();
+      if (!take) {
+        try {
+          call.reject(); // nobody here asked for this call
+        } catch {
+          /* already gone */
+        }
+        continue;
+      }
+      calls.set(call.id, call);
+      const subs = [
+        call.remoteStream$.subscribe((ms) => {
+          if (ms && el.srcObject !== ms) {
+            el.srcObject = ms;
+            playRemote();
+          }
+        }),
+      ];
+      let taken = false;
+      subs.push(
+        call.status$.subscribe((st) => {
+          if (st === "connected" && !taken) {
+            taken = true;
+            playRemote();
+            take(call.id);
+          } else if (st === "disconnected" || st === "destroyed" || st === "failed") {
+            subs.forEach((x) => x.unsubscribe());
+            if (calls.delete(call.id)) callEnded(call.id);
+          }
+        }),
+      );
+      try {
+        call.answer({ audio: true, video: false });
+      } catch {
+        calls.delete(call.id);
+      }
+    }
+  }) as never);
+
+  function expectRing(): { ringing: Promise<string>; cancel: () => void } {
+    let take!: (id: string) => void;
+    let timer = 0;
+    const ringing = new Promise<string>((resolve, reject) => {
+      take = (id) => {
+        window.clearTimeout(timer);
+        resolve(id);
+      };
+      timer = window.setTimeout(() => {
+        waiting = waiting.filter((w) => w !== take);
+        reject(new Error("The call did not reach this browser"));
+      }, RING_WAIT_MS);
+    });
+    waiting.push(take);
+    return {
+      ringing,
+      cancel: () => {
+        window.clearTimeout(timer);
+        waiting = waiting.filter((w) => w !== take);
+      },
+    };
+  }
+
+  async function rungBy(ask: () => Promise<unknown>): Promise<string> {
+    const r = expectRing();
+    try {
+      await ask();
+    } catch (e) {
+      r.cancel();
+      throw e;
+    }
+    return r.ringing;
+  }
+
+  return {
+    line: () => rungBy(() => api("/voice/dialer/line", { method: "POST", body: JSON.stringify({ on: true }) })),
+    manual: (create) => rungBy(create),
+    monitor: (start) => rungBy(start),
+    async hangup(id) {
+      await calls.get(id)?.hangup();
+    },
+    async mute(id, muted) {
+      calls.get(id)?.localStream?.getAudioTracks().forEach((t) => (t.enabled = !muted));
+    },
+    async dtmf(id, digits) {
+      await calls.get(id)?.sendDigits(digits);
+    },
+  };
+}
+
 let phone: Phone | null = null;
 let phoneLoading: Promise<Phone> | null = null; // one SDK session serves the headset line AND manual calls
 let callId: string | null = null;
@@ -200,8 +336,10 @@ function sdk(): Promise<Phone> {
   if (phone) return Promise.resolve(phone);
   if (!phoneLoading) {
     phoneLoading = (async () => {
-      const { token } = await api<{ token: string }>("/voice/dialer/token", { method: "POST" });
-      phone = await telnyxPhone(token);
+      const { token, provider } = await api<{ token: string; provider?: string }>("/voice/dialer/token", {
+        method: "POST",
+      });
+      phone = provider === "telnyx" ? await telnyxPhone(token) : await signalwirePhone(token);
       return phone;
     })().finally(() => {
       phoneLoading = null;

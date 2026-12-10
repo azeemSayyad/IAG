@@ -1059,9 +1059,8 @@ function PacingPanel({ s, onSave, busy }: { s: Settings; onSave: (p: Partial<Set
         Agent on a call (minutes)
       </div>
       <div className="divide-y divide-hairline-soft">
-        {row("Start next call at", "Normal call nearly over: 1 line rings for this agent", "predial_after_min", 1, 60, 1, "m")}
-        {row("Long call after", "Past this = a problem call: stop dialing for them", "long_call_min", 1, 60, 1, "m")}
-        {row("Problem call: start next at", "Problem call nearly over: 1 line again", "problem_predial_min", 1, 90, 1, "m")}
+        {row("Start next call at", "Call nearly over: 1 line rings for this agent", "predial_after_min", 1, 60, 1, "m")}
+        {row("Stop dialing after", "A longer call: nothing rings for them until they are free", "long_call_min", 1, 60, 1, "m")}
         {row("Alert after", "Shows an alert on this page. The call is never cut.", "long_call_alert_min", 1, 120, 1, "m")}
       </div>
       {dirty && (

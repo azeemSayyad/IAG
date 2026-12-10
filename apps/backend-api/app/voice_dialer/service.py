@@ -50,7 +50,7 @@ from app.models.sms import (
     VoiceDialerSettings,
 )
 from app.sms_queue.services import queue_service as qs
-from app.voice_dialer import telnyx
+from app.voice_dialer import carrier, telnyx
 from app.voice_dialer import replies, rules
 
 logger = logging.getLogger(__name__)
@@ -189,7 +189,7 @@ def _url(path: str, **params) -> str:
     q = {k: str(v) for k, v in params.items() if v is not None}
     if settings.VOICE_WEBHOOK_TOKEN:
         q["k"] = settings.VOICE_WEBHOOK_TOKEN
-    return f"{base}/api/v1/voice/{telnyx.SLUG}/{path}" + (f"?{urlencode(q)}" if q else "")
+    return f"{base}/api/v1/voice/{carrier.SLUG}/{path}" + (f"?{urlencode(q)}" if q else "")
 
 
 def conversation_name(user_id) -> str:
@@ -446,7 +446,7 @@ def on_inbound_sms(
             if lead.status == "DIALING":
                 live = _live_attempt_for_lead(db, lead.id)
                 if live is not None:
-                    telnyx.hangup(live.call_uuid)
+                    carrier.hangup(live.call_uuid)
             if lead.status == "ASSIGNED" and lead.assigned_agent_id:
                 holder = qs._get_or_create_agent(db, tenant_id, str(lead.assigned_agent_id))
                 if str(holder.current_lead_id) == str(lead.id):
@@ -499,7 +499,7 @@ def on_inbound_sms(
             # goes to the first free agent in any system — Stan, 2026-12-09) or a
             # call is already in flight.
             result = "yes_already_active"
-        elif s.enabled and telnyx.available():
+        elif s.enabled and carrier.available():
             lead.status = "READY_TO_CALL"
             # The owner's "don't ring them the very second they reply" pause.
             lead.next_dial_at = now + timedelta(seconds=_reply_delay(s))
@@ -812,25 +812,36 @@ def _attempts_24h(db: Session, tenant_id, phone: str) -> list[datetime]:
     return [r[0] for r in rows]
 
 
-def fleet_numbers() -> list[str]:
+def _unique(raws) -> list[str]:
     out = []
-    for raw in (settings.TELNYX_FROM_NUMBERS or "").split(","):
+    for raw in raws:
         n = replies.normalize_phone(raw)
         if n and n not in out:    # the same number listed twice (e.g. two formats) counts once
             out.append(n)
     return out
 
 
+def telnyx_numbers() -> list[str]:
+    """Our Telnyx numbers (TELNYX_FROM_NUMBERS) — Telnyx texting and Telnyx calls."""
+    return _unique((settings.TELNYX_FROM_NUMBERS or "").split(","))
+
+
+def fleet_numbers() -> list[str]:
+    """Caller IDs: the switched-on calling carrier's numbers (Settings → Calling)."""
+    return _unique(carrier.numbers())
+
+
 def _caller_id(db: Session, tenant_id, lead: SmsLead) -> str | None:
-    """The number the client texted (they recognise it); else the least-used
-    fleet number today, so the pool rotates and no number gets flagged.
-    Calls are Telnyx only: a number the client knows from Engage Cloud texting
-    (sms_gateway) can't be our caller ID, so they get a Telnyx number instead."""
+    """The number the client texted (they recognise it) when it is one of our
+    calling numbers; else the least-used fleet number today, so the pool rotates
+    and no number gets flagged. Texting (Telnyx / Engage) and calling (SignalWire)
+    are different carriers now, so most clients hear a different number than the
+    one that texted them — Stan accepted that (2026-12-10)."""
     fleet = fleet_numbers()
-    if lead.dial_from and (lead.dial_from in fleet or (not fleet and telnyx.simulating())):
+    if lead.dial_from and (lead.dial_from in fleet or (not fleet and carrier.simulating())):
         return lead.dial_from
     if not fleet:
-        return "+15550000000" if telnyx.simulating() else None
+        return "+15550000000" if carrier.simulating() else None
     used = dict(
         db.query(VoiceCallAttempt.from_number, func.count(VoiceCallAttempt.id))
         .filter(VoiceCallAttempt.tenant_id == tenant_id, VoiceCallAttempt.created_at >= _today_start())
@@ -914,7 +925,7 @@ def _tick(db: Session, tenant_id) -> list[dict]:
     except Exception as exc:
         db.rollback()
         logger.warning("voice dialer: serving held callers failed: %s", exc)
-    if not s.enabled or not telnyx.available():
+    if not s.enabled or not carrier.available():
         db.commit()
         return events
 
@@ -1006,7 +1017,7 @@ def _tick(db: Session, tenant_id) -> list[dict]:
         db.commit()
         db.refresh(lead)
         try:
-            att.call_uuid = telnyx.create_call(
+            att.call_uuid = carrier.create_call(
                 to=replies.digits_only(phone),
                 from_=replies.digits_only(from_),
                 answer_url=_url("answer", leg="customer", a=att.id),
@@ -1037,7 +1048,7 @@ def yes_demand(db: Session, tenant_id, most: int = 20) -> int:
     reply is never left waiting while cold lines ring (owner, 2026-12-08/09). Capped at
     `most` — it only has to cover the agents on the line."""
     s = get_settings(db, tenant_id)
-    if not s.enabled or not telnyx.available():
+    if not s.enabled or not carrier.available():
         return 0
     n = len(_in_flight(db, tenant_id))
     if n >= most:
@@ -1108,7 +1119,7 @@ def _housekeeping(db: Session, tenant_id, s: VoiceDialerSettings) -> list[dict]:
     # network: an open transaction holding agent rows while we talk to the carrier
     # made every agent's status poll queue up behind it (pool exhaustion).
     db.commit()
-    if telnyx.simulating():
+    if carrier.simulating():
         from app.voice_dialer import simulator
 
         events += simulator.housekeeping(db, tenant_id)
@@ -1191,7 +1202,7 @@ def _housekeeping(db: Session, tenant_id, s: VoiceDialerSettings) -> list[dict]:
         a.voice_line_at = None
     db.commit()
     for uuid_ in hangups:
-        telnyx.hangup(uuid_)
+        carrier.hangup(uuid_)
     return events
 
 
@@ -1354,7 +1365,7 @@ def _hangup_after_commit(db: Session, legs: list) -> None:
 
     def go(_session):
         for leg in legs:
-            telnyx.hangup(leg)
+            carrier.hangup(leg)
 
     event.listen(db, "after_commit", go, once=True)
 
@@ -1435,7 +1446,7 @@ def connect_human(db: Session, att: VoiceCallAttempt, early: bool = False,
         if script_out is not None:
             script_out.append({"action": "talk", "text": "Goodbye."})
         else:
-            telnyx.hangup(att.call_uuid)
+            carrier.hangup(att.call_uuid)
         return []
 
     from app.voice_dialer import inbound
@@ -1451,10 +1462,10 @@ def connect_human(db: Session, att: VoiceCallAttempt, early: bool = False,
             db.commit()
             return events
         try:
-            telnyx.transfer(att.call_uuid, abandon_script(s, att))
+            carrier.transfer(att.call_uuid, abandon_script(s, att))
         except Exception as exc:
             logger.warning("voice dialer: abandon message failed: %s", exc)
-            telnyx.hangup(att.call_uuid)
+            carrier.hangup(att.call_uuid)
         events = _requeue(db, lead, s)
         db.commit()
         return events
@@ -1480,10 +1491,10 @@ def connect_human(db: Session, att: VoiceCallAttempt, early: bool = False,
         from concurrent.futures import ThreadPoolExecutor
 
         with ThreadPoolExecutor(max_workers=2) as pool:
-            a = pool.submit(telnyx.transfer, agent_leg, agent_call_script(agent.user_id, att)) if agent_leg else None
+            a = pool.submit(carrier.transfer, agent_leg, agent_call_script(agent.user_id, att)) if agent_leg else None
             c = None
             if script_out is None:
-                c = pool.submit(telnyx.transfer, att.call_uuid, connect_script(agent.user_id, att))
+                c = pool.submit(carrier.transfer, att.call_uuid, connect_script(agent.user_id, att))
             errors = []
             for f in (a, c):
                 if f is None:
@@ -1501,14 +1512,14 @@ def connect_human(db: Session, att: VoiceCallAttempt, early: bool = False,
         logger.warning("voice dialer: bridge failed: %s", exc)
         if moved_agent:
             try:
-                telnyx.transfer(agent_leg, agent_room_script(agent.user_id))
+                carrier.transfer(agent_leg, agent_room_script(agent.user_id))
             except Exception:
                 pass  # their browser reopens the line by itself
         if script_out is not None:
             script_out.clear()
             script_out.append({"action": "talk", "text": "Sorry, please hold on. We will call you right back."})
         else:
-            telnyx.hangup(att.call_uuid)
+            carrier.hangup(att.call_uuid)
         att.status = "FAILED"
         att.error = f"bridge failed: {exc}"[:500]
         att.ended_at = _now()
@@ -1597,7 +1608,7 @@ def on_call_event(db: Session, att: VoiceCallAttempt, payload: dict) -> list[dic
             return connect_human(db, att, early=True)
         # Detection listens for a few seconds — open the connection the
         # bridge will need, so it is warm when "human" lands.
-        telnyx.warm()
+        carrier.warm()
         return []
     if status in ("human", "machine"):
         att.amd = status   # kept for the detector's numbers
@@ -1622,7 +1633,7 @@ def on_call_event(db: Session, att: VoiceCallAttempt, payload: dict) -> list[dic
         att.status = "MACHINE"
         att.answered_at = att.answered_at or now
         db.commit()
-        telnyx.hangup(att.call_uuid)
+        carrier.hangup(att.call_uuid)
         events = _requeue(db, _lead_of(db, att), s)
         db.commit()
         return events
@@ -1675,7 +1686,7 @@ def _return_agent_line(db: Session, att: VoiceCallAttempt) -> None:
     if agent is None or not agent.voice_leg_uuid:
         return
     try:
-        telnyx.transfer(agent.voice_leg_uuid, agent_room_script(agent.user_id))
+        carrier.transfer(agent.voice_leg_uuid, agent_room_script(agent.user_id))
     except Exception as exc:  # the leg may already be gone — the browser reopens it
         logger.info("voice dialer: return agent line: %s", exc)
 
@@ -1702,7 +1713,7 @@ def _drop_early_voicemail(db: Session, att: VoiceCallAttempt, s: VoiceDialerSett
             agent.status = "AVAILABLE"
     db.commit()
     _return_agent_line(db, att)  # agent out first, so they stop hearing the greeting
-    telnyx.hangup(att.call_uuid)
+    carrier.hangup(att.call_uuid)
     events = _requeue(db, lead, s)
     db.commit()
     if agent_id:
@@ -1752,7 +1763,7 @@ def on_agent_line(db: Session, user_id: str, leg_uuid: str) -> tuple[list[dict],
     agent.voice_line_at = _now()
     db.commit()
     if old and old != leg_uuid:
-        telnyx.hangup(old)  # a second tab took over the line
+        carrier.hangup(old)  # a second tab took over the line
     script = agent_room_script(user_id)
     events = [_evt("user", user_id, "voice:line", {"line": True})]
     events += tick(db, tenant_id)
@@ -1773,7 +1784,7 @@ def on_agent_line_ended(db: Session, leg_uuid: str) -> list[dict]:
         .all()
     )
     for att in live:
-        telnyx.hangup(att.call_uuid)
+        carrier.hangup(att.call_uuid)
     db.commit()
     return events
 
@@ -1898,7 +1909,7 @@ def drop_line(db: Session, tenant_id, user_id: str) -> list[dict]:
     if not agent.voice_leg_uuid:
         return []
     leg = agent.voice_leg_uuid
-    telnyx.hangup(leg)
+    carrier.hangup(leg)
     return on_agent_line_ended(db, leg)
 
 
@@ -1915,7 +1926,7 @@ def open_line(db: Session, tenant_id, user_id: str) -> None:
         raise ValueError("You are on a call")
     if monitor_live(db, user_id):
         raise ValueError("You are listening in on a call")
-    telnyx.dial_browser(user_id, answer_url=_url("answer", leg="agent", u=user_id), event_url=_url("event"))
+    carrier.dial_browser(user_id, answer_url=_url("answer", leg="agent", u=user_id), event_url=_url("event"))
 
 
 def hangup_customer(db: Session, tenant_id, user_id: str) -> dict:
@@ -1931,8 +1942,8 @@ def hangup_customer(db: Session, tenant_id, user_id: str) -> dict:
     )
     if att is None:
         return {"ok": False, "reason": "no_live_call"}
-    telnyx.hangup(att.call_uuid)
-    if telnyx.simulating() or str(att.call_uuid or "").startswith("sim-"):
+    carrier.hangup(att.call_uuid)
+    if carrier.simulating() or str(att.call_uuid or "").startswith("sim-"):
         from app.voice_dialer import simulator
 
         simulator.hangup(db, att)  # the carrier would now send the "completed" event
@@ -1955,15 +1966,15 @@ def admin_hangup(db: Session, tenant_id, attempt_id) -> tuple[dict, list[dict]]:
         raise ValueError("not_found")
     if att.status not in ADMIN_HANGUP_STATUSES:
         raise ValueError("That call has already ended")
-    if telnyx.simulating() or str(att.call_uuid or "").startswith("sim-"):
+    if carrier.simulating() or str(att.call_uuid or "").startswith("sim-"):
         from app.voice_dialer import simulator
 
         return {"ok": True}, simulator.hangup(db, att)
     try:
         if not att.call_uuid:
-            raise telnyx.TelnyxError("no call id")
-        telnyx.hangup(att.call_uuid)
-    except telnyx.TelnyxError as exc:
+            raise carrier.TelnyxError("no call id")
+        carrier.hangup(att.call_uuid)
+    except carrier.TelnyxError as exc:
         logger.warning("admin hangup: carrier refused %s (%s) — closing the record", att.id, exc)
         from app.voice_dialer import monitor
 
@@ -2071,7 +2082,7 @@ def save_recording(db: Session, *, tenant_id, user_id, phone: str, when: datetim
     from app.calls.s3_storage import s3_storage
     from app.models.compliance import DealRecording
 
-    data = telnyx.download(url)
+    data = carrier.download(url)
     ctype = _audio_type(data)
     ext = {"audio/wav": "wav", "audio/ogg": "ogg"}.get(ctype, "mp3")
     agent_id = None
@@ -2134,7 +2145,7 @@ def collect_recordings(db: Session, tenant_id) -> None:
     """Fetch room recordings whose webhook never came. Runs from the tick,
     at most every RECORDING_CHECK_SECONDS per tenant."""
     now = time.monotonic()
-    if not settings.CALL_RECORDING_ENABLED or telnyx.simulating() or not telnyx.configured():
+    if not settings.CALL_RECORDING_ENABLED or carrier.simulating() or not carrier.configured():
         return
     if now - _recording_checked.get(str(tenant_id), 0.0) < RECORDING_CHECK_SECONDS:
         return
@@ -2157,7 +2168,7 @@ def collect_recordings(db: Session, tenant_id) -> None:
     for att in missing:
         room = call_room(att)
         db.commit()  # no open transaction while we talk to the carrier
-        url = telnyx.conference_recording_url(room)
+        url = carrier.conference_recording_url(room)
         if url:
             store_recording(db, att, {"recording_url": url})
 
@@ -2216,9 +2227,9 @@ def agent_state(db: Session, tenant_id, user_id: str) -> dict:
     return {
         "enabled": bool(s.enabled),
         "cold_enabled": cold_on,
-        "available": telnyx.available(),
-        "configured": telnyx.configured(),
-        "simulate": telnyx.simulating(),
+        "available": carrier.available(),
+        "configured": carrier.configured(),
+        "simulate": carrier.simulating(),
         "agent": {
             "status": agent.status if agent else "OFFLINE",
             "ready": bool(agent and agent.voice_ready),
@@ -2316,9 +2327,9 @@ def overview(db: Session, tenant_id, period: str = "today", date_from: str | Non
             waiting[r["waiting_for"]] += 1
     return {
         "settings": settings_dict(s),
-        "available": telnyx.available(),
-        "configured": telnyx.configured(),
-        "simulate": telnyx.simulating(),
+        "available": carrier.available(),
+        "configured": carrier.configured(),
+        "simulate": carrier.simulating(),
         "sim_mode": _sim_mode(tenant_id),
         "sim_ignore_hours": _sim_ignore_hours(tenant_id),
         "fleet_size": len(fleet_numbers()),
@@ -2511,7 +2522,7 @@ def in_calling_hours(db: Session, lead: SmsLead, now: datetime | None = None) ->
 def _window_ok(now: datetime, state: str | None, s: VoiceDialerSettings, tenant_id) -> bool:
     """Calling hours in the client's zone. The dev simulator can waive them
     (testing happens outside US hours); production never can."""
-    if telnyx.simulating():
+    if carrier.simulating():
         from app.voice_dialer import simulator
 
         if simulator.get_ignore_hours(tenant_id):
@@ -2520,7 +2531,7 @@ def _window_ok(now: datetime, state: str | None, s: VoiceDialerSettings, tenant_
 
 
 def _sim_mode(tenant_id) -> str | None:
-    if not telnyx.simulating():
+    if not carrier.simulating():
         return None
     from app.voice_dialer import simulator
 
@@ -2528,7 +2539,7 @@ def _sim_mode(tenant_id) -> str | None:
 
 
 def _sim_ignore_hours(tenant_id) -> bool | None:
-    if not telnyx.simulating():
+    if not carrier.simulating():
         return None
     from app.voice_dialer import simulator
 

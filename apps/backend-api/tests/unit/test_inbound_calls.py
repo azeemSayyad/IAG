@@ -39,8 +39,8 @@ def env(monkeypatch):
     db = Session(bind=conn, join_transaction_mode="create_savepoint")
 
     transfers, hangups = [], []
-    monkeypatch.setattr(inbound.telnyx, "transfer", lambda leg, script: transfers.append(leg) or True)
-    monkeypatch.setattr(inbound.telnyx, "hangup", lambda leg: hangups.append(leg) or True)
+    monkeypatch.setattr(service.telnyx, "transfer", lambda leg, script: transfers.append(leg) or True)
+    monkeypatch.setattr(service.telnyx, "hangup", lambda leg: hangups.append(leg) or True)
 
     tenant = Tenant(name="inbound-call-test")
     db.add(tenant)

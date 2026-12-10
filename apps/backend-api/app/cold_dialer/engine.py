@@ -35,7 +35,7 @@ from app.compliance.sold import is_sold
 from app.models.cold_dialer import ColdDialerSettings, ColdLead, ColdList
 from app.models.sms import SmsLead, SmsQueueAgent, VoiceCallAttempt
 from app.sms_queue.services import queue_service as qs
-from app.voice_dialer import replies, telnyx
+from app.voice_dialer import carrier, replies
 
 logger = logging.getLogger(__name__)
 
@@ -123,8 +123,8 @@ def update_settings(db: Session, tenant_id, data: dict) -> dict:
             if v is not None:
                 new[key] = v
     t = {**settings_dict(s), **new}
-    if not (t["predial_after_min"] < t["long_call_min"] < t["problem_predial_min"]):
-        raise ValueError("Call timing must go up: pre-dial at < long call at < problem pre-dial at.")
+    if not (t["predial_after_min"] < t["long_call_min"]):
+        raise ValueError("\"Start next call at\" must be before \"Stop dialing after\".")
     for key, v in new.items():
         setattr(s, key, v)
     db.commit()
@@ -224,7 +224,7 @@ class NumberBook:
         from app.core.area_codes import state_of_number
 
         if not self.fleet:
-            return "+15550000000" if telnyx.simulating() else None
+            return "+15550000000" if carrier.simulating() else None
         usable = [n for n in self.fleet if self.ok(n)]
         if not usable:
             return None
@@ -345,7 +345,7 @@ def agent_capacity(db: Session, tenant_id, s: ColdDialerSettings | None = None,
             out["on_call"] += 1
             out["agents"][uid] = "busy"
             talk = (now - (call.connected_at or call.answered_at or call.created_at)).total_seconds()
-            if schedule.predials(talk, t["predial_after_min"], t["long_call_min"], t["problem_predial_min"]):
+            if schedule.predials(talk, t["predial_after_min"], t["long_call_min"]):
                 out["predial"] += 1
                 out["agents"][uid] = "predial"
             if talk >= t["long_call_alert_min"] * 60:
@@ -494,7 +494,7 @@ def _tick(db: Session, tenant_id: str) -> list[dict]:
     events = _housekeeping(db, tenant_id, s)
     waiting, inbound_waiting = waiting_counts(db, tenant_id)
     events += calls.enforce_queue_limit(db, tenant_id, waiting)          # rule 9 (also on every answer)
-    if not s.enabled or not telnyx.available():
+    if not s.enabled or not carrier.available():
         db.commit()
         return events
 
@@ -536,7 +536,7 @@ def _max_per_tick() -> int:
 
 
 def _ignore_hours(tenant_id) -> bool:
-    if not telnyx.simulating():
+    if not carrier.simulating():
         return False
     from app.voice_dialer import simulator
 
@@ -744,7 +744,7 @@ def _place_call(db: Session, att: VoiceCallAttempt, lead: ColdLead, s: ColdDiale
     from app.voice_dialer.service import _url
 
     try:
-        att.call_uuid = telnyx.create_call(
+        att.call_uuid = carrier.create_call(
             to=replies.digits_only(att.phone_number),
             from_=replies.digits_only(att.from_number),
             answer_url=_url("answer", leg="cold", a=att.id),
@@ -860,5 +860,5 @@ def _housekeeping(db: Session, tenant_id: str, s: ColdDialerSettings) -> list[di
     db.commit()
     for leg in hangups:
         if leg:
-            telnyx.hangup(leg)
+            carrier.hangup(leg)
     return events

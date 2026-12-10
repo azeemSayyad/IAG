@@ -386,12 +386,12 @@ def listing(db: Session, tenant_id, viewer, period="today", date_from=None, date
     live = live_states(db, tenant_id, users)
     pres = _presence(db, ids)
     st = stats(db, tenant_id, ids, start, end)
-    from app.voice_dialer import telnyx
+    from app.voice_dialer import carrier
 
     return {
         "period": _period_dict(period, start, end),
-        "listen_available": telnyx.available(),
-        "simulated": telnyx.simulating(),
+        "listen_available": carrier.available(),
+        "simulated": carrier.simulating(),
         "agents": [
             {"user_id": str(u.id), "name": name_of(u), "email": u.email, **role_info(u.role),
              "live": live.get(u.id), "presence": pres.get(u.id), "stats": st.get(u.id)}
@@ -455,11 +455,11 @@ def detail(db: Session, tenant_id, viewer, user_id, period="today", date_from=No
          "capped": (b.ended_at or now) - b.started_at > BREAK_CAP}
         for b in _breaks_q(db, tenant_id, [u.id], start, end).order_by(SmsAgentBreak.started_at.desc()).all()
     ]
-    from app.voice_dialer import telnyx
+    from app.voice_dialer import carrier
 
     return {
         "period": _period_dict(period, start, end),
-        "listen_available": telnyx.available(),
+        "listen_available": carrier.available(),
         "agent": {"user_id": str(u.id), "name": name_of(u), "email": u.email, **role_info(u.role),
                   "live": live_states(db, tenant_id, [u]).get(u.id), "presence": _presence(db, [u.id]).get(u.id),
                   "stats": stats(db, tenant_id, [u.id], start, end)[u.id]},

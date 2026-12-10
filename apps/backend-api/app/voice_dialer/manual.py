@@ -5,7 +5,7 @@ Flow:
      logs a `manual_calls` row (DIALING) and, if the caller holds an auto
      dialer headset line, closes it.
   2. A browser can't start the call, so start() RINGS the caller's browser
-     (telnyx.dial_browser, ?leg=manual&mc=) and it answers by itself. Telnyx
+     (carrier.dial_browser, ?leg=manual&mc=) and it answers by itself. Telnyx
      asks our answer URL -> on_answer(): record the conversation and `connect`
      to the phone, with the recording notice played to the callee as they
      pick up.
@@ -36,7 +36,7 @@ from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.models.sms import ManualCall, VoiceCallAttempt
-from app.voice_dialer import telnyx
+from app.voice_dialer import carrier
 from app.voice_dialer import replies
 
 logger = logging.getLogger(__name__)
@@ -106,7 +106,7 @@ def caller_ids() -> list[str]:
     from app.voice_dialer.service import fleet_numbers
 
     fleet = fleet_numbers()
-    if not fleet and telnyx.simulating():
+    if not fleet and carrier.simulating():
         return ["+15550000000"]
     return fleet
 
@@ -119,8 +119,8 @@ def normalize(raw: str | None) -> str | None:
 def config() -> dict:
     nums = caller_ids()
     return {
-        "available": telnyx.available(),
-        "simulate": telnyx.simulating(),
+        "available": carrier.available(),
+        "simulate": carrier.simulating(),
         "numbers": nums,
         "default": nums[0] if nums else None,
     }
@@ -137,7 +137,7 @@ class ManualCallError(ValueError):
 def start(db: Session, tenant_id, user, to_raw: str, from_raw: str | None) -> tuple[dict, list[dict]]:
     from app.voice_dialer import service
 
-    if not telnyx.available():
+    if not carrier.available():
         raise ManualCallError("Calling is not set up (Telnyx is not configured)", 503)
     to = normalize(to_raw)
     if not to:
@@ -183,11 +183,11 @@ def start(db: Session, tenant_id, user, to_raw: str, from_raw: str | None) -> tu
         events += service.drop_line(db, tenant_id, str(user.id))
     events.append(_evt(user.id, "voice:manual", {"id": str(call.id), "status": call.status}))
 
-    if not telnyx.simulating():
+    if not carrier.simulating():
         from app.voice_dialer.service import _url
 
         try:
-            call.app_leg_uuid = telnyx.dial_browser(
+            call.app_leg_uuid = carrier.dial_browser(
                 user.id, from_=frm,
                 answer_url=_url("answer", leg="manual", mc=call.id),
                 event_url=_url("event", mc=call.id, leg="app"),
@@ -197,7 +197,7 @@ def start(db: Session, tenant_id, user, to_raw: str, from_raw: str | None) -> tu
             logger.warning("manual call: ringing the browser failed: %s", exc)
             events += _finish(db, call, "FAILED", error=f"could not reach the browser: {exc}")
             raise ManualCallError("Could not start the call — try again", 502)
-    elif telnyx.simulating():
+    elif carrier.simulating():
         from app.voice_dialer import webhooks
 
         # Play the carrier: the browser's leg reaches the answer URL, the phone rings.
@@ -230,8 +230,8 @@ def find_by_leg(db: Session, leg: str | None) -> ManualCall | None:
 
 
 def _hangup_legs(call: ManualCall) -> None:
-    telnyx.hangup(call.callee_leg_uuid)
-    telnyx.hangup(call.app_leg_uuid)
+    carrier.hangup(call.callee_leg_uuid)
+    carrier.hangup(call.app_leg_uuid)
 
 
 def end(db: Session, call: ManualCall) -> list[dict]:
@@ -240,7 +240,7 @@ def end(db: Session, call: ManualCall) -> list[dict]:
     an agent "busy". The carrier's later events only fill in the exact duration."""
     if call.status not in IN_FLIGHT:
         return []
-    if telnyx.simulating():
+    if carrier.simulating():
         from app.voice_dialer import webhooks
 
         events: list[dict] = []
@@ -351,7 +351,7 @@ def on_event(db: Session, call: ManualCall, data: dict, leg: str) -> list[dict]:
 
     # The caller's browser leg ending ends the call (they hung up / closed the tab).
     if status in _ENDED:
-        telnyx.hangup(call.callee_leg_uuid)
+        carrier.hangup(call.callee_leg_uuid)
         return _finish(db, call, "COMPLETED" if call.answered_at else "CANCELLED")
     return []
 

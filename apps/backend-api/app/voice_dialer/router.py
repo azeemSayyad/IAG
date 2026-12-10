@@ -35,7 +35,8 @@ from app.core.database import get_db
 from app.core.deps import get_current_active_user, get_tenant_id, require_role
 from app.models.user import User
 from app.realtime.websocket import emit_to_agent, emit_to_tenant, emit_to_user
-from app.voice_dialer import campaigns, inbox, manual, monitor, optouts, service, simulator, telnyx, webhooks
+from app.voice_dialer import (campaigns, carrier, inbox, manual, monitor, optouts, service, signalwire,
+                              simulator, telnyx, webhooks)
 
 logger = logging.getLogger(__name__)
 
@@ -107,32 +108,83 @@ def settings_trace() -> bool:
 # telnyx.normalize() turns TeXML's form fields into the payload webhooks.py
 # reads, and every call script that comes back is answered as TeXML.
 
-async def _telnyx_trusted(request: Request) -> dict:
+async def _trusted(request: Request, mod=telnyx) -> dict:
     data, body = await _payload(request)
-    if not telnyx.webhook_trusted(request.headers, body, request.query_params.get("k")):
+    if not mod.webhook_trusted(request.headers, body, request.query_params.get("k")):
         raise HTTPException(status_code=401, detail="untrusted webhook")
     return data
 
 
-def _texml(script: list[dict]) -> Response:
-    return Response(content=telnyx.to_texml(script), media_type="application/xml")
+async def _telnyx_trusted(request: Request) -> dict:
+    return await _trusted(request, telnyx)
+
+
+def _texml(script: list[dict], mod=telnyx, data: dict | None = None) -> Response:
+    """The script as the carrier's call language: TeXML / cXML, or SWML for a
+    SignalWire browser leg (Calling API)."""
+    if mod is signalwire and (data or {}).get("browser"):
+        return Response(content=json.dumps(signalwire.to_swml(script)), media_type="application/json")
+    return Response(content=mod.to_texml(script), media_type="application/xml")
+
+
+async def _answer(request: Request, db: Session, mod) -> Response:
+    data = mod.normalize(await _trusted(request, mod))
+    script, events = await _run(webhooks.answer, db, data, dict(request.query_params))
+    await _flush(events)
+    _trace("answer", request, data, script)
+    return _texml(script, mod, data)
+
+
+async def _event(request: Request, db: Session, mod) -> dict:
+    data = mod.normalize(await _trusted(request, mod))
+    _trace("event", request, data, None)
+    if mod is telnyx or data.get("uuid") or data.get("recording_url"):
+        await _flush(await _run(webhooks.event, db, data, dict(request.query_params)))
+    return {"ok": True}
+
+
+async def _recording(request: Request, db: Session, mod) -> dict:
+    data = mod.normalize(await _trusted(request, mod))
+    return await _run(webhooks.recording, db, data, dict(request.query_params))
+
+
+async def _hold(request: Request, db: Session, mod) -> Response:
+    data = mod.normalize(await _trusted(request, mod))
+    script, events = await _run(webhooks.hold, db, data, dict(request.query_params))
+    await _flush(events)
+    return _texml(script, mod, data)
+
+
+async def _cold_callback(request: Request, db: Session, mod) -> Response:
+    data = mod.normalize(await _trusted(request, mod))
+    return _texml(await _run(webhooks.cold_callback, db, data, dict(request.query_params)), mod, data)
+
+
+async def _optout(request: Request, db: Session, mod) -> Response:
+    data = mod.normalize(await _trusted(request, mod))
+    return _texml(await _run(webhooks.optout, db, data, dict(request.query_params)), mod, data)
+
+
+def _hold_music() -> Response:
+    from app.voice_dialer import inbound
+
+    return Response(content=inbound.hold_music(), media_type="audio/wav",
+                    headers={"Cache-Control": "public, max-age=86400"})
+
+
+def _silence() -> Response:
+    return Response(content=telnyx.silence_wav(), media_type="audio/wav",
+                    headers={"Cache-Control": "public, max-age=86400"})
 
 
 @router.api_route("/voice/telnyx/answer", methods=["GET", "POST"])
 async def telnyx_answer(request: Request, db: Session = Depends(get_db)):
-    data = telnyx.normalize(await _telnyx_trusted(request))
-    script, events = await _run(webhooks.answer, db, data, dict(request.query_params))
-    await _flush(events)
-    _trace("answer", request, data, script)
-    return _texml(script)
+    return await _answer(request, db, telnyx)
 
 
 @router.api_route("/voice/telnyx/event", methods=["GET", "POST"])
 async def telnyx_event(request: Request, db: Session = Depends(get_db)):
-    data = telnyx.normalize(await _telnyx_trusted(request))
-    _trace("event", request, data, None)
-    await _flush(await _run(webhooks.event, db, data, dict(request.query_params)))
-    return {"ok": True}
+    return await _event(request, db, telnyx)
 
 
 @router.api_route("/voice/telnyx/inbound-sms", methods=["GET", "POST"])
@@ -156,45 +208,90 @@ async def telnyx_sms_status(request: Request, db: Session = Depends(get_db)):
 
 @router.api_route("/voice/telnyx/recording", methods=["GET", "POST"])
 async def telnyx_recording(request: Request, db: Session = Depends(get_db)):
-    data = telnyx.normalize(await _telnyx_trusted(request))
-    return await _run(webhooks.recording, db, data, dict(request.query_params))
+    return await _recording(request, db, telnyx)
 
 
 @router.api_route("/voice/telnyx/hold", methods=["GET", "POST"])
 async def telnyx_hold(request: Request, db: Session = Depends(get_db)):
-    data = telnyx.normalize(await _telnyx_trusted(request))
-    script, events = await _run(webhooks.hold, db, data, dict(request.query_params))
-    await _flush(events)
-    return _texml(script)
+    return await _hold(request, db, telnyx)
 
 
 @router.api_route("/voice/telnyx/cold-callback", methods=["GET", "POST"])
 async def telnyx_cold_callback(request: Request, db: Session = Depends(get_db)):
     """Cold calling, rule 7: the keypad call-back choice after 5 min on hold."""
-    data = telnyx.normalize(await _telnyx_trusted(request))
-    return _texml(await _run(webhooks.cold_callback, db, data, dict(request.query_params)))
+    return await _cold_callback(request, db, telnyx)
 
 
 @router.get("/voice/telnyx/hold-music.wav")
 def telnyx_hold_music():
-    """Hold music Telnyx streams to callers in the queue (public audio)."""
-    from app.voice_dialer import inbound
-
-    return Response(content=inbound.hold_music(), media_type="audio/wav",
-                    headers={"Cache-Control": "public, max-age=86400"})
+    """Hold music streamed to callers in the queue (public audio)."""
+    return _hold_music()
 
 
 @router.get("/voice/telnyx/silence.wav")
 def telnyx_silence():
     """Wait audio for conferences, so nobody alone in a room hears hold music."""
-    return Response(content=telnyx.silence_wav(), media_type="audio/wav",
-                    headers={"Cache-Control": "public, max-age=86400"})
+    return _silence()
 
 
 @router.api_route("/voice/telnyx/optout", methods=["GET", "POST"])
 async def telnyx_optout(request: Request, db: Session = Depends(get_db)):
-    data = telnyx.normalize(await _telnyx_trusted(request))
-    return _texml(await _run(webhooks.optout, db, data, dict(request.query_params)))
+    return await _optout(request, db, telnyx)
+
+
+# =========================== SignalWire webhooks ===========================
+# Same handlers, SignalWire's translator (signalwire.normalize / to_texml /
+# to_swml). Calls are SignalWire's since 2026-12-10 (carrier.py).
+
+@router.api_route("/voice/signalwire/answer", methods=["GET", "POST"])
+async def signalwire_answer(request: Request, db: Session = Depends(get_db)):
+    return await _answer(request, db, signalwire)
+
+
+@router.api_route("/voice/signalwire/event", methods=["GET", "POST"])
+async def signalwire_event(request: Request, db: Session = Depends(get_db)):
+    return await _event(request, db, signalwire)
+
+
+@router.api_route("/voice/signalwire/recording", methods=["GET", "POST"])
+async def signalwire_recording(request: Request, db: Session = Depends(get_db)):
+    return await _recording(request, db, signalwire)
+
+
+@router.api_route("/voice/signalwire/hold", methods=["GET", "POST"])
+async def signalwire_hold(request: Request, db: Session = Depends(get_db)):
+    return await _hold(request, db, signalwire)
+
+
+@router.api_route("/voice/signalwire/cold-callback", methods=["GET", "POST"])
+async def signalwire_cold_callback(request: Request, db: Session = Depends(get_db)):
+    return await _cold_callback(request, db, signalwire)
+
+
+@router.api_route("/voice/signalwire/optout", methods=["GET", "POST"])
+async def signalwire_optout(request: Request, db: Session = Depends(get_db)):
+    return await _optout(request, db, signalwire)
+
+
+@router.get("/voice/signalwire/hold-music.wav")
+def signalwire_hold_music():
+    return _hold_music()
+
+
+@router.get("/voice/signalwire/silence.wav")
+def signalwire_silence():
+    return _silence()
+
+
+@router.api_route("/voice/signalwire/script", methods=["GET", "POST"])
+async def signalwire_script(request: Request):
+    """A live call's new script (carrier.transfer): the cXML packed into the
+    signed link itself — SignalWire's call update takes a URL, not cXML."""
+    await _trusted(request, signalwire)
+    xml = signalwire.script_from(request.query_params.get("d") or "", request.query_params.get("s") or "")
+    if xml is None:
+        raise HTTPException(status_code=400, detail="bad script link")
+    return Response(content=xml, media_type="application/xml")
 
 
 # =========================== Portal ===========================
@@ -223,17 +320,18 @@ def dialer_token(
     tenant_id: str = Depends(get_tenant_id),
     user: User = Depends(get_current_active_user),
 ):
-    """Browser calling login for this user (Telnyx WebRTC)."""
-    if not telnyx.available():
+    """Browser calling login for this user (the calling carrier's browser SDK:
+    SignalWire subscriber token, or Telnyx WebRTC)."""
+    if not carrier.available():
         raise HTTPException(status_code=503, detail="Calling is not configured")
-    name = telnyx.agent_username(user.id)
+    name = carrier.agent_username(user.id)
     try:
-        telnyx.ensure_user(name, f"{user.first_name or ''} {user.last_name or ''}".strip() or None)
-        token = telnyx.client_token(name)
+        carrier.ensure_user(name, f"{user.first_name or ''} {user.last_name or ''}".strip() or None)
+        token = carrier.client_token(name)
     except Exception as exc:
-        logger.warning("telnyx token failed: %s", exc)
+        logger.warning("%s token failed: %s", carrier.active_name(), exc)
         raise HTTPException(status_code=502, detail="Could not reach the phone service")
-    return {"token": token, "username": name, "simulate": telnyx.simulating()}
+    return {"token": token, "username": name, "simulate": carrier.simulating(), "provider": carrier.active_name()}
 
 
 @router.post("/voice/dialer/line")
@@ -246,13 +344,13 @@ async def dialer_line(
     """Line off (any mode); line on — ring this browser (it answers by itself
     and the line opens when our answer URL is asked); simulator: open it
     without a real leg."""
-    if on and not telnyx.simulating():
+    if on and not carrier.simulating():
         try:
             await _run(service.open_line, db, tenant_id, str(user.id))
         except ValueError as exc:
             raise HTTPException(status_code=409, detail=str(exc))
         except Exception as exc:
-            logger.warning("telnyx: ringing the agent line failed: %s", exc)
+            logger.warning("%s: ringing the agent line failed: %s", carrier.active_name(), exc)
             raise HTTPException(status_code=502, detail="Could not reach the phone service")
         return await _run(service.agent_state, db, tenant_id, str(user.id))
     if on:
@@ -468,6 +566,59 @@ async def texting_provider_set(
         _audit(tenant_id, user, "texting_provider_changed", {"from": before, "to": data["active"]}, "tenant")
         logger.warning("texting provider changed %s -> %s by %s", before, data["active"], user.id)
     return data
+
+
+# ---- Calling provider (Settings → Calling; super admin) ----
+# Which carrier places and controls calls — SignalWire or Telnyx (carrier.py).
+# Telnyx is shown but can't be picked (account deactivated 2026-12-10).
+
+@router.get("/voice/calling/provider")
+async def calling_provider_get(
+    db: Session = Depends(get_db),
+    tenant_id: str = Depends(get_tenant_id),
+    _user: User = Depends(require_role("super_admin")),
+):
+    return await _run(carrier.status, db, tenant_id)
+
+
+@router.post("/voice/calling/provider")
+async def calling_provider_set(
+    body: dict = Body(...),
+    db: Session = Depends(get_db),
+    tenant_id: str = Depends(get_tenant_id),
+    user: User = Depends(require_role("super_admin")),
+):
+    provider = str((body or {}).get("provider") or "")
+    before = carrier.active_name()
+    try:
+        data = await _run(carrier.set_active, db, tenant_id, provider, user.id)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    if before != data["provider"]:
+        _audit(tenant_id, user, "calling_provider_changed", {"from": before, "to": data["provider"]}, "tenant")
+        logger.warning("calling provider changed %s -> %s by %s", before, data["provider"], user.id)
+    if data["provider"] == signalwire.SLUG and signalwire.configured():
+        data["numbers_setup"] = await _run(_signalwire_numbers_setup)
+    return data
+
+
+def _signalwire_numbers_setup() -> dict:
+    """Point our SignalWire numbers' incoming calls at /voice/signalwire/answer."""
+    from app.voice_dialer.service import _url
+
+    try:
+        return signalwire.configure_numbers(_url("answer"), _url("event"))
+    except Exception as exc:
+        logger.warning("signalwire number setup failed: %s", exc)
+        return {"configured": [], "failed": [{"error": str(exc)[:200]}]}
+
+
+@router.post("/voice/calling/setup-numbers")
+async def calling_setup_numbers(_user: User = Depends(require_role("super_admin"))):
+    """Re-point every SignalWire number's incoming calls at us (after buying numbers)."""
+    if not signalwire.configured():
+        raise HTTPException(status_code=409, detail="SignalWire is not set up")
+    return await _run(_signalwire_numbers_setup)
 
 
 # ---- Opted out (Do-Not-Call list) ----

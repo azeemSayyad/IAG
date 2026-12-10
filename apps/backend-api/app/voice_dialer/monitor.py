@@ -4,7 +4,7 @@ Every bridged call already has a room of its own (service.call_room), so
 listening is just one more person in that room:
 
   1. POST /voice/dialer/monitor -> start(): logs a `voice_monitors` row and
-     RINGS the manager's browser (telnyx.dial_browser, ?leg=monitor&sv=),
+     RINGS the manager's browser (carrier.dial_browser, ?leg=monitor&sv=),
      which answers by itself — the same way the Dial drawer works.
   2. Telnyx asks our answer URL -> on_answer(): join the call's room MUTED.
      Customer and agent hear nothing (no beep, no announcement).
@@ -39,7 +39,7 @@ from sqlalchemy import and_, or_
 from sqlalchemy.orm import Session
 
 from app.models.sms import SmsQueueAgent, VoiceCallAttempt, VoiceMonitor
-from app.voice_dialer import manual, telnyx
+from app.voice_dialer import carrier, manual
 
 logger = logging.getLogger(__name__)
 
@@ -151,7 +151,7 @@ def start(db: Session, tenant_id, user, attempt_id) -> tuple[dict, list[dict]]:
 
     if not manual.is_manager(user):
         raise MonitorError("Only managers can listen in", 403)
-    if not telnyx.available():
+    if not carrier.available():
         raise MonitorError("Calling is not set up (Telnyx is not configured)", 503)
     att = service.find_attempt(db, attempt_id, None)
     if att is None or str(att.tenant_id) != str(tenant_id):
@@ -190,12 +190,12 @@ def _ring_in(db: Session, tenant_id, user, m: VoiceMonitor) -> tuple[dict, list[
     if has_line:
         events += service.drop_line(db, tenant_id, str(user.id))
 
-    if telnyx.simulating():
+    if carrier.simulating():
         m.leg_uuid = "sim-" + uuid.uuid4().hex
         on_answer(db, {"uuid": m.leg_uuid}, m.id)
     else:
         try:
-            m.leg_uuid = telnyx.dial_browser(
+            m.leg_uuid = carrier.dial_browser(
                 user.id,
                 answer_url=service._url("answer", leg="monitor", sv=m.id),
                 event_url=service._url("event", sv=m.id),
@@ -255,7 +255,7 @@ def set_mode(db: Session, m: VoiceMonitor, mode: str) -> dict:
     db.commit()  # no carrier round trip while holding row locks
     try:
         if mode == "listen":
-            telnyx.update_participant(room, m.leg_uuid, {"Muted": "true", "Coaching": "false"})
+            carrier.update_participant(room, m.leg_uuid, {"Muted": "true", "Coaching": "false"})
         else:
             agent = (
                 db.query(SmsQueueAgent)
@@ -265,17 +265,17 @@ def set_mode(db: Session, m: VoiceMonitor, mode: str) -> dict:
             if agent is None or not agent.voice_leg_uuid:
                 raise MonitorError("The agent's line is not open", 409)
             # Coaching first, still muted; unmute only once Telnyx says it is on.
-            out = telnyx.update_participant(room, m.leg_uuid, {"Coaching": "true", "CallSidToCoach": agent.voice_leg_uuid})
-            if not telnyx.simulating() and str((out or {}).get("coaching")).lower() != "true":
+            out = carrier.update_participant(room, m.leg_uuid, {"Coaching": "true", "CallSidToCoach": agent.voice_leg_uuid})
+            if not carrier.simulating() and str((out or {}).get("coaching")).lower() != "true":
                 logger.warning("monitor: coaching not confirmed, staying muted: %s", out)
-                telnyx.update_participant(room, m.leg_uuid, {"Coaching": "false"})
+                carrier.update_participant(room, m.leg_uuid, {"Coaching": "false"})
                 raise MonitorError("Whisper could not be switched on — you are still listening only", 502)
-            telnyx.update_participant(room, m.leg_uuid, {"Muted": "false"})
-    except telnyx.TelnyxError as exc:
+            carrier.update_participant(room, m.leg_uuid, {"Muted": "false"})
+    except carrier.TelnyxError as exc:
         logger.warning("monitor: mode %s failed: %s", mode, exc)
         try:  # whatever happened, never leave them audible to the customer
-            telnyx.update_participant(room, m.leg_uuid, {"Muted": "true", "Coaching": "false"})
-        except telnyx.TelnyxError:
+            carrier.update_participant(room, m.leg_uuid, {"Muted": "true", "Coaching": "false"})
+        except carrier.TelnyxError:
             pass
         m.mode = "listen"
         db.commit()
@@ -407,7 +407,7 @@ def start_agent(db: Session, tenant_id, user, agent_user_id) -> tuple[dict, list
         if manual.live_call(db, agent_user_id) is not None:
             raise MonitorError("On a call dialed by hand — those calls can't be listened to", 409)
         raise MonitorError("No phone line open — nothing to listen to", 409)
-    if not telnyx.available():
+    if not carrier.available():
         raise MonitorError("Calling is not set up (Telnyx is not configured)", 503)
     own_call = (
         db.query(VoiceCallAttempt.id)
@@ -467,7 +467,7 @@ def _follow(db: Session, m: VoiceMonitor, skip=()) -> list[dict]:
 
     def go(_session):
         try:
-            telnyx.transfer(leg, script)
+            carrier.transfer(leg, script)
         except Exception as exc:  # their leg may be gone — its event / the sweep closes it
             logger.info("monitor: following the agent failed: %s", exc)
 

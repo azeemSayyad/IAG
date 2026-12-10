@@ -1034,7 +1034,7 @@ def test_switch_to_engage_mid_conversation(env, monkeypatch):
     from app.voice_dialer import service as vs
 
     monkeypatch.setattr(vc, "senders", lambda db, tid: sms_gateway.senders(db, tid))   # the real switch
-    monkeypatch.setattr(vs, "fleet_numbers", lambda: ["+15550001111"])                # Telnyx
+    monkeypatch.setattr(vs, "telnyx_numbers", lambda: ["+15550001111"])                # Telnyx
     for k, v in {"ENGAGE_SMS_API_TOKEN": "tok", "ENGAGE_SMS_AGENCY_ID": "87572",
                  "ENGAGE_SMS_CAMPAIGN_ID": "camp-1", "ENGAGE_SMS_FROM_NUMBERS": "+19125550001"}.items():
         monkeypatch.setattr(settings, k, v)

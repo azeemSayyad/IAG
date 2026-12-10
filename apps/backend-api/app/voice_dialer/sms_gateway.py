@@ -58,9 +58,9 @@ class Sent:
 def provider_numbers(provider: str) -> list[str]:
     if provider == ENGAGE:
         return engage.senders()
-    from app.voice_dialer.service import fleet_numbers
+    from app.voice_dialer.service import telnyx_numbers
 
-    nums = fleet_numbers()
+    nums = telnyx_numbers()
     if not nums and telnyx.simulating():
         return [TELNYX_SIM_NUMBER]
     return nums

@@ -41,7 +41,7 @@ from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.models.sms import SmsLead, SmsQueueAgent, VoiceCallAttempt, VoiceClientOwner, VoiceDialerSettings
-from app.voice_dialer import telnyx
+from app.voice_dialer import carrier
 from app.voice_dialer import replies
 
 logger = logging.getLogger(__name__)
@@ -390,9 +390,9 @@ def connect(db: Session, att: VoiceCallAttempt, lead: SmsLead, agent: SmsQueueAg
     agent_leg = agent.voice_leg_uuid
     try:
         with ThreadPoolExecutor(max_workers=2) as pool:
-            fa = pool.submit(telnyx.transfer, agent_leg, service.agent_call_script(agent.user_id, att)) if agent_leg else None
+            fa = pool.submit(carrier.transfer, agent_leg, service.agent_call_script(agent.user_id, att)) if agent_leg else None
             fc = None if script_out is not None else pool.submit(
-                telnyx.transfer, att.call_uuid, service.connect_script(agent.user_id, att))
+                carrier.transfer, att.call_uuid, service.connect_script(agent.user_id, att))
             for f in (fa, fc):
                 if f is not None:
                     f.result()
@@ -416,7 +416,7 @@ def connect(db: Session, att: VoiceCallAttempt, lead: SmsLead, agent: SmsQueueAg
             script_out.clear()
             script_out.append({"action": "talk", "text": "Sorry, please hold on. We will call you right back."})
         else:
-            telnyx.hangup(att.call_uuid)
+            carrier.hangup(att.call_uuid)
         return []
     set_owner(db, tenant_id, att.phone_number, agent.user_id)
     if att.cold_lead_id:
@@ -495,10 +495,10 @@ def serve_holding(db: Session, tenant_id, s: VoiceDialerSettings) -> list[dict]:
             continue  # a cold answer's hold limit is app/cold_dialer's (housekeeping)
         if _held_seconds(att, now) >= _max_hold(s) + HOLD_GRACE_SECONDS and _lock(db, att):
             try:
-                telnyx.transfer(att.call_uuid, callback_script(timed_out=True))
+                carrier.transfer(att.call_uuid, callback_script(timed_out=True))
             except Exception as exc:
                 logger.info("inbound: hold timeout message: %s", exc)
-                telnyx.hangup(att.call_uuid)
+                carrier.hangup(att.call_uuid)
             events += schedule_callback(db, att, s, "hold time limit — call back")
     return events
 

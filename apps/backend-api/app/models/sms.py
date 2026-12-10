@@ -521,6 +521,10 @@ class VoiceDialerSettings(Base):
     texting_provider = Column(String(20), nullable=False, default="telnyx", server_default="telnyx")
     texting_provider_set_by = Column(UUID(as_uuid=True), nullable=True)
     texting_provider_set_at = Column(DateTime(timezone=True), nullable=True)
+    # Calling provider (migration 093): "signalwire" | "telnyx" — Settings → Calling.
+    calling_provider = Column(String(20), nullable=False, default="signalwire", server_default="signalwire")
+    calling_provider_set_by = Column(UUID(as_uuid=True), nullable=True)
+    calling_provider_set_at = Column(DateTime(timezone=True), nullable=True)
     created_at = Column(DateTime(timezone=True), nullable=False, default=_now)
     updated_at = Column(DateTime(timezone=True), nullable=False, default=_now, onupdate=_now)
 

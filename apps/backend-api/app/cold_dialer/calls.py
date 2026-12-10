@@ -37,7 +37,7 @@ from app.cold_dialer import engine, schedule
 from app.models.cold_dialer import ColdLead, ColdList
 from app.models.sms import SmsLead, SmsQueueAgent, VoiceCallAttempt
 from app.sms_queue.services import queue_service as qs
-from app.voice_dialer import telnyx
+from app.voice_dialer import carrier
 
 logger = logging.getLogger(__name__)
 
@@ -244,7 +244,7 @@ def _put_through(db: Session, att: VoiceCallAttempt, reply: bool) -> tuple[list[
         att.ended_at = _now()
         db.commit()
         if not reply:
-            telnyx.hangup(att.call_uuid)
+            carrier.hangup(att.call_uuid)
         return ([{"action": "talk", "text": "Goodbye."}] if reply else []), []
     now = _now()
     tenant_id = str(att.tenant_id)
@@ -259,7 +259,7 @@ def _put_through(db: Session, att: VoiceCallAttempt, reply: bool) -> tuple[list[
         if reply:
             return script
         try:
-            telnyx.transfer(att.call_uuid, script)
+            carrier.transfer(att.call_uuid, script)
         except Exception as exc:  # the call may be gone — its "completed" event closes it
             logger.info("cold dialer: put through by transfer failed: %s", exc)
         return []
@@ -350,7 +350,7 @@ def enforce_queue_limit(db: Session, tenant_id, waiting: int) -> list[dict]:
     db.commit()
     for att in extra:
         if att.call_uuid:
-            telnyx.hangup(att.call_uuid)
+            carrier.hangup(att.call_uuid)
     return [_changed(tenant_id, "queue_limit")]
 
 
@@ -473,7 +473,7 @@ def _voicemail(db: Session, att: VoiceCallAttempt) -> list[dict]:
     db.commit()
     if freed and att.agent_user_id:
         service._return_agent_line(db, att)   # agent out first, so they stop hearing the greeting
-    telnyx.hangup(att.call_uuid)
+    carrier.hangup(att.call_uuid)
     return events + [_changed(tenant_id, "voicemail")]
 
 
@@ -550,10 +550,10 @@ def hold_timed_out(db: Session, att: VoiceCallAttempt, transfer: bool) -> list[d
     db.commit()
     if transfer:
         try:
-            telnyx.transfer(att.call_uuid, automation_script(att))
+            carrier.transfer(att.call_uuid, automation_script(att))
         except Exception as exc:
             logger.info("cold: call-back offer: %s", exc)
-            telnyx.hangup(att.call_uuid)
+            carrier.hangup(att.call_uuid)
     return [_changed(att.tenant_id, "hold_timeout")]
 
 

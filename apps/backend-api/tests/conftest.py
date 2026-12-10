@@ -8,6 +8,12 @@ Provides:
 - Common assertions
 """
 
+import os
+
+# The tests fake Telnyx's calling functions; pin the calling switch (carrier.py)
+# to Telnyx so the code under test reaches those fakes.
+os.environ.setdefault("CALLING_PROVIDER", "telnyx")
+
 import pytest
 from unittest.mock import MagicMock, patch
 from datetime import datetime, timezone, timedelta

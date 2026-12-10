@@ -166,7 +166,7 @@ business, never shown to agents. Tests: `tests/unit/test_pay_rules.py`.
 
 ## Texting providers — Telnyx / Engage Cloud (Stan, 2026-12-01; migration 092)
 
-Texts can go out on **Telnyx** or **Engage Cloud** (engagecloud.ai); **calls are always Telnyx**.
+Texts can go out on **Telnyx** or **Engage Cloud** (engagecloud.ai); calls are separate (see Calling carrier).
 `voice_dialer/sms_gateway.py` is the ONLY place that picks a provider — every texting path
 (Auto Dialer campaigns, HealthSherpa campaigns, inbox) sends through `sms_gateway.send()`; never
 call `telnyx.send_sms` / `engage.send_sms` directly.
@@ -175,8 +175,8 @@ call `telnyx.send_sms` / `engage.send_sms` directly.
   conversations (`vc.senders(db, tenant)`); a number belongs to one provider and a text goes out
   through the owner of its from-number, so a client keeps the number they know across a switch
   (`sms_gateway.can_send_from`). No silent fallback: provider not set up = nothing new is sent.
-- `service._caller_id` uses a client's `dial_from` only if it's a Telnyx number (Engage numbers
-  can't be caller IDs).
+- `service._caller_id` uses a client's `dial_from` only if it's one of the calling carrier's numbers.
+  `service.telnyx_numbers()` = Telnyx texting numbers; `fleet_numbers()` = caller IDs (`carrier.numbers()`).
 - **Engage API** (`engage.py`): `SEND_SMS` / `LIST_SMS` at `proxy.engagecloud.ai/external/api`, Bearer
   token; config `ENGAGE_SMS_API_TOKEN / _AGENCY_ID (Org ID 87572) / _CAMPAIGN_ID / _FROM_NUMBERS` —
   NOT the old `ENGAGECLOUD_*` (Sinch) vars. 1 send/s for the account (Redis slot; `ENGAGE_SMS_PER_TICK`
@@ -190,6 +190,30 @@ call `telnyx.send_sms` / `engage.send_sms` directly.
   returns is UTC without a zone (seen live 2026-12-08) — `engage.record` converts it.
 - Without a token, outside production: simulator (`+15550000001`). Tests: `tests/unit/test_engage_sms.py`,
   `test_hs_text_campaigns.py::test_switch_to_engage_mid_conversation`.
+
+## Calling carrier — SignalWire / Telnyx (Stan, 2026-12-10; migration 093)
+
+Telnyx deactivated our account: **every call goes through SignalWire**; the Telnyx code stays.
+`voice_dialer/carrier.py` is the ONLY switch — calling code uses `carrier.create_call / hangup /
+transfer / dial_browser / update_participant …` (forwarded to `signalwire.py` or `telnyx.py`, same
+functions). Never call `telnyx.*` / `signalwire.*` directly for calls. Switch =
+`voice_dialer_settings.calling_provider` (default `signalwire`), Settings → **Calling** (super_admin,
+`GET/POST /voice/calling/provider`; Telnyx shown but locked, `carrier.TELNYX_DISABLED`). Choosing
+SignalWire re-points its numbers' incoming calls at our answer URL (`POST /voice/calling/setup-numbers`
+does it again). Env `CALLING_PROVIDER` overrides (tests/conftest pins `telnyx` — the tests fake Telnyx).
+- Config `SIGNALWIRE_SPACE / _PROJECT_ID / _API_TOKEN / _SIGNING_KEY`, optional `_FROM_NUMBERS`
+  (blank = every voice number on the project). Webhooks `/voice/signalwire/*`, trusted by `?k=`.
+- **Phone legs** = Compatibility API (Twilio-style REST + cXML = our TeXML minus `participantLabel` /
+  `recordBeep`). Async AMD with `MachineWordsThreshold=3`. Call update takes NO inline cXML:
+  `signalwire.script_url()` packs it into a signed link served by `/voice/signalwire/script`.
+- **Browser legs** (agent line, listener, Dial drawer's own leg) = one SignalWire *subscriber* per portal
+  user (`iag_<uuid>@agents.iagplans.com`, $3/month each), rung by the Calling API at `/private/<address>`;
+  that leg runs **SWML** (`to_swml`: `join_conference` reaches the same rooms as cXML). Their ids are NOT
+  Compatibility ids: hangup/transfer fall back to `calling.end` / `calling.transfer`; mute/coach re-joins
+  the room with new SWML (participant ids differ — whisper/coach via SWML `coach` is UNVERIFIED live).
+  Browser SDK `@signalwire/js` 4.0.0-rc.5 (`voice.ts` `signalwirePhone`; the token response says `provider`).
+- Verified live 2026-12-10: subscriber + token, ringing a browser, SWML join, browser leg visible + mutable in
+  the Compatibility conference API. Not yet verified live: a full dialer call (account ran out of balance).
 
 ## Call recordings on sales — `app/compliance/call_recordings.py` (Stan, 2026-12-02)
 
@@ -285,11 +309,11 @@ Manager on the Dialer when an admin put them on Power Dialer (or Both). Rules li
   31 days of its national DNC check (`cold_lists.dnc_checked_on`, `POST /cold/lists/{id}/dnc-check`);
   Medicare rows are skipped on upload (`lists.is_medicare`). "Our numbers" panel = calls/cap +
   2-day vs 2-week answer rate (`schedule.looks_flagged`).
-- **Agents on a call** (Stan 2026-11-26, migration 083, `engine.agent_capacity`, `schedule.predials`):
-  free agents get full lines; an agent ON a call gets ONE pre-dialed line only from 5 min (normal
-  end ~7-8) and again from 13 min (problem call ~15), none 7-13; hung up but still marking the
-  disposition = nothing until it's saved (disposition triggers the dialer). Minutes are settings
-  (Pacing → "Agent on a call"); 20+ min = an alert pill only, the call is never cut.
+- **Agents on a call** (Stan 2026-12-10, migration 094 — was 5-7 / 13+ since 083; `engine.agent_capacity`,
+  `schedule.predials`): free agents get full lines; an agent ON a call gets ONE pre-dialed line from 15 min
+  until 20 min, none after 20 (every agent past 20 = no dialing until one is free); hung up but still
+  marking the disposition = nothing until it's saved (disposition triggers the dialer). Minutes are
+  settings (Pacing → "Agent on a call"); the 20+ min alert pill stays, the call is never cut.
 - **Answer** (`calls.py`): free agent → bridged; else the PDF's hold message within 2 s
   + music + press 9 opt-out. Someone we called ringing back hears rule-12 wording.
   Queue order (`inbound.queue_order`): texting callers, then cold callbacks, then dialer

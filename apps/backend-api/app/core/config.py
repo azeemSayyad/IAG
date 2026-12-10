@@ -147,6 +147,14 @@ class Settings(BaseSettings):
     TELNYX_CREDENTIAL_CONNECTION_ID: str = ""  # SIP connection agents' browsers log in to
     TELNYX_FROM_NUMBERS: str = ""       # our Telnyx numbers, comma-separated (caller IDs)
     TELNYX_API_BASE_URL: str = "https://api.telnyx.com/v2"
+    # SignalWire (calls, Stan 2026-12-10): Space host, Project ID + API token (Basic auth),
+    # Signing Key (webhook signatures). FROM_NUMBERS optional — blank = every voice number
+    # on the project (read from the API).
+    SIGNALWIRE_SPACE: str = ""
+    SIGNALWIRE_PROJECT_ID: str = ""
+    SIGNALWIRE_API_TOKEN: str = ""
+    SIGNALWIRE_SIGNING_KEY: str = ""
+    SIGNALWIRE_FROM_NUMBERS: str = ""
     # Call behaviour
     DB_POOL_DEBUG: bool = False         # local diagnosis: log DB connections held > 3 s
     VOICE_WEBHOOK_TOKEN: str = ""       # ?k= token on our webhook URLs (fallback check)

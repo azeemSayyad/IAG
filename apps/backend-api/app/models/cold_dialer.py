@@ -125,8 +125,8 @@ class ColdDialerSettings(Base):
     warmup = Column(Boolean, nullable=False, default=True)           # a new number starts at 20/day
     rested_numbers = Column(JSONB, nullable=True)                    # {"+1…": "ISO until"} not used till then
     # Pre-dial for agents on a call (Stan 2026-11-26, minutes of talk time; tune from real averages)
-    predial_after_min = Column(Integer, nullable=False, default=5)     # normal call nearly done -> 1 line
-    long_call_min = Column(Integer, nullable=False, default=7)         # past this = problem call: stop
-    problem_predial_min = Column(Integer, nullable=False, default=13)  # problem call nearly done -> 1 line
+    predial_after_min = Column(Integer, nullable=False, default=15)    # call nearly done -> 1 line (Stan 2026-12-10)
+    long_call_min = Column(Integer, nullable=False, default=20)        # past this: no line until they're free
+    problem_predial_min = Column(Integer, nullable=False, default=90)  # unused since 2026-12-10
     long_call_alert_min = Column(Integer, nullable=False, default=20)  # alert on the page (call untouched)
     updated_at = Column(DateTime(timezone=True), nullable=False, default=_now, onupdate=_now)

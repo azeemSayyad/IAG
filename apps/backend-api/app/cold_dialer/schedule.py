@@ -164,23 +164,24 @@ def lines_target(free_agents: int, ratio: float, waiting: int, inbound_waiting: 
     return max(0, min(cap, math.ceil(max(0, free_agents) * ratio) + max(0, predial)))
 
 
-# Pre-dial windows for an agent on a call, in minutes of talk time (Stan, 2026-11-26:
-# calls ~7-8 min, problem calls ~15; a client should wait 1-2 min at most).
-PREDIAL_AFTER_MIN = 5
-LONG_CALL_MIN = 7
-PROBLEM_PREDIAL_MIN = 13
+# Pre-dial window for an agent on a call, in minutes of talk time (Stan, 2026-12-10,
+# was 5-7 and 13+ since 2026-11-26): ONE line from 15 min (the call is nearly over),
+# none from 20 min — when every agent is past 20 min nothing is dialed until one is
+# free. A free agent gets dialing again at once (the disposition triggers the dialer).
+PREDIAL_AFTER_MIN = 15
+LONG_CALL_MIN = 20
+PROBLEM_PREDIAL_MIN = 90      # no longer used (kept for the settings column)
 LONG_CALL_ALERT_MIN = 20
 
 
 def predials(talk_seconds: float, after_min: int = PREDIAL_AFTER_MIN, long_min: int = LONG_CALL_MIN,
-             problem_min: int = PROBLEM_PREDIAL_MIN) -> bool:
+             problem_min: int | None = None) -> bool:
     """Is this call nearly over, so one line may already ring for the agent?
-      0 - 5 min   no   (just started)
-      5 - 7 min   yes  (a normal call ends ~7-8)
-      7 - 13 min  no   (a problem call, ends ~15)
-      13 min +    yes"""
+      0 - 15 min  no   (talking)
+      15 - 20 min yes  (nearly done)
+      20 min +    no   (a long call: wait until they are free)"""
     m = max(0.0, float(talk_seconds)) / 60
-    return after_min <= m < long_min or m >= problem_min
+    return after_min <= m < long_min
 
 
 def ringing_allowed(waiting: int) -> int | None:

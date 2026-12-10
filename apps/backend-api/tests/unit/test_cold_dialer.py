@@ -1145,10 +1145,10 @@ def test_admin_sets_every_agent_at_once(env):
 
 def test_predial_windows_pure():
     m = 60
-    assert not schedule.predials(4 * m)                     # just started
-    assert schedule.predials(5 * m) and schedule.predials(6.9 * m)   # normal call nearly over
-    assert not schedule.predials(7 * m) and not schedule.predials(12.9 * m)   # problem call
-    assert schedule.predials(13 * m) and schedule.predials(25 * m)
+    # Stan, 2026-12-10: one line from 15 min, none from 20 min
+    assert not schedule.predials(4 * m) and not schedule.predials(14.9 * m)   # talking
+    assert schedule.predials(15 * m) and schedule.predials(19.9 * m)          # nearly over
+    assert not schedule.predials(20 * m) and not schedule.predials(45 * m)    # long call: wait until free
     assert schedule.lines_target(0, 2.0, 0, predial=1) == 1          # one line per nearly-done agent
     assert schedule.lines_target(1, 2.0, 0, predial=1) == 3
     assert schedule.lines_target(0, 2.0, 0, predial=0) == 0
@@ -1180,20 +1180,17 @@ def test_agent_on_call_gets_one_line_only_near_the_end(env):
     env.pacing["busy_counts"] = False
     u, a = env.agent("Amy", status="ON_CALL")
     env.upload(6)
-    _on_call(env, u, 2)                                    # 2 min in: nothing
+    _on_call(env, u, 6)                                    # 6 min in: nothing
     env.engine.tick(env.db, env.tenant)
     assert env.dialed == []
-    env.clock["now"] += timedelta(minutes=4)               # 6 min: one line
+    env.clock["now"] += timedelta(minutes=10)              # 16 min: one line
     env.engine.tick(env.db, env.tenant)
     assert len(env.dialed) == 1
     for att in _cold_atts(env, ("DIALING",)):
         _ev(env, att, "timeout")
-    env.clock["now"] += timedelta(minutes=3)               # 9 min: problem call -> nothing
+    env.clock["now"] += timedelta(minutes=5)               # 21 min: a long call -> nothing until free
     env.engine.tick(env.db, env.tenant)
     assert len(env.dialed) == 1
-    env.clock["now"] += timedelta(minutes=5)               # 14 min: one line again
-    env.engine.tick(env.db, env.tenant)
-    assert len(env.dialed) == 2
 
 
 def test_long_call_alert_never_touches_the_call(env):
