@@ -639,16 +639,29 @@ def overview(db: Session, tenant_id: str, period: str = "today", date_from: str 
         "lists": all_lists(db, tenant_id),
         "removed_lists": removed_lists(db, tenant_id),
         "numbers": numbers,
+        "numbers_by_carrier": numbers_by_carrier(db, s, now),
     }
 
 
-def number_health(db: Session, s, now: datetime) -> list[dict]:
+def numbers_by_carrier(db: Session, s, now: datetime) -> dict:
+    """"Our numbers" per calling carrier (the panel's SignalWire / Telnyx switch).
+    Only the switched-on carrier's numbers are dialed; the other list is to look at."""
+    from app.voice_dialer import carrier, signalwire
+    from app.voice_dialer import service as vs
+
+    out = {}
+    for key, nums in ((carrier.SIGNALWIRE, signalwire.numbers()), (carrier.TELNYX, vs.telnyx_numbers())):
+        out[key] = {"label": carrier.LABELS[key], "rows": number_health(db, s, now, fleet=nums) if nums else []}
+    return {"active": carrier.active_name(), "carriers": out}
+
+
+def number_health(db: Session, s, now: datetime, fleet: list[str] | None = None) -> list[dict]:
     """Each of our caller IDs: calls today vs its cap (warm-up), resting, and the
     live-answer rate of the last 2 days vs the 2 weeks before — a sudden drop is the
     first sign of a "Spam Likely" label (schedule.looks_flagged)."""
     from app.core.area_codes import state_of_number
 
-    book = engine.NumberBook(db, s, now)
+    book = engine.NumberBook(db, s, now, fleet=fleet)
     if not book.fleet:
         return []
     recent0, base0 = now - timedelta(days=2), now - timedelta(days=16)

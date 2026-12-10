@@ -55,6 +55,7 @@ type Overview = {
   /** Removed in the last 30 days, for Undo remove. */
   removed_lists?: { id: string; name: string; imported: number; removed_at: string | null; created_at: string | null }[];
   numbers: NumberRow[];
+  numbers_by_carrier?: { active: string; carriers: Record<string, { label: string; rows: NumberRow[] }> };
 };
 type LiveAgent = {
   user_id: string; name: string; mode: "cold" | "both"; line: boolean; since: string | null;
@@ -592,7 +593,18 @@ function DncRow({ l, busy, onMark }: { l: ListRow; busy: boolean; onMark: (date:
 
 // ---- our numbers ------------------------------------------------------------------------------
 
-function NumbersPanel({ numbers, reload }: { numbers: NumberRow[]; reload: () => void }) {
+function NumbersPanel({ numbers: activeNumbers, byCarrier, reload }: {
+  numbers: NumberRow[];
+  byCarrier?: { active: string; carriers: Record<string, { label: string; rows: NumberRow[] }> };
+  reload: () => void;
+}) {
+  // SignalWire / Telnyx switch: opens on the carrier that carries calls now; the
+  // other one's numbers are shown to look at (they aren't dialed, so no Rest).
+  const [pick, setPick] = useState<string | null>(null);
+  const active = byCarrier?.active ?? "signalwire";
+  const shown = pick ?? active;
+  const numbers = byCarrier?.carriers[shown]?.rows ?? activeNumbers;
+  const viewOnly = shown !== active;
   const [busy, setBusy] = useState<string | null>(null);
   const [err, setErr] = useState("");
   async function rest(number: string, days: number) {
@@ -610,9 +622,28 @@ function NumbersPanel({ numbers, reload }: { numbers: NumberRow[]; reload: () =>
   const flagged = numbers.filter((n) => n.possibly_flagged && !n.rested_until).length;
   return (
     <Panel title="Our numbers" icon={I.shield} tone="dsec-success"
-      right={flagged > 0 ? <Pill tone="danger">{flagged} may be flagged as spam</Pill> : <span className="text-[11px] text-ink-faint">Calls today · answer rate</span>}>
+      right={
+        <div className="flex items-center gap-2">
+          {flagged > 0 && <Pill tone="danger">{flagged} may be flagged as spam</Pill>}
+          {byCarrier && (
+            <span className="dseg flex gap-0.5 rounded-lg p-0.5">
+              {Object.entries(byCarrier.carriers).map(([key, c]) => (
+                <button key={key} onClick={() => setPick(key)} title={key === active ? "Carrying calls now" : "Not carrying calls"}
+                  className={`rounded-md px-2.5 py-0.5 text-xs font-semibold ${shown === key ? "dseg-on text-white" : "text-ink-muted hover:text-ink"}`}>
+                  {c.label} <span className="opacity-70">{c.rows.length}</span>
+                </button>
+              ))}
+            </span>
+          )}
+        </div>
+      }>
       {err && <p className="mb-2 rounded-lg bg-danger/10 px-3 py-1.5 text-xs text-danger">{err}</p>}
-      {numbers.length === 0 ? <Empty>No caller IDs set up (TELNYX_FROM_NUMBERS).</Empty> : (
+      {viewOnly && numbers.length > 0 && (
+        <p className="mb-2 rounded-lg bg-black/5 px-3 py-1.5 text-xs text-ink-muted">
+          {byCarrier?.carriers[shown]?.label} isn't carrying calls (Settings → Calling) — these numbers aren't dialed.
+        </p>
+      )}
+      {numbers.length === 0 ? <Empty>No {byCarrier?.carriers[shown]?.label ?? ""} caller ID numbers.</Empty> : (
         <div className="max-h-[20rem] overflow-auto rounded-xl border border-hairline-soft bg-white/50">
           <table className="w-full min-w-[36rem] text-xs">
             <thead className="sticky top-0 bg-white/90 text-left text-[11px] uppercase tracking-wide text-ink-faint backdrop-blur">
@@ -656,7 +687,7 @@ function NumbersPanel({ numbers, reload }: { numbers: NumberRow[]; reload: () =>
                         : <span className="text-success">OK</span>}
                     </td>
                     <td className="whitespace-nowrap px-3 py-2 text-right">
-                      {n.rested_until
+                      {viewOnly ? null : n.rested_until
                         ? <button onClick={() => rest(n.number, 0)} disabled={busy === n.number} className={btn}>Use again</button>
                         : <button onClick={() => rest(n.number, 3)} disabled={busy === n.number} className={btn} title="Not used for cold calls for 3 days">Rest 3 days</button>}
                     </td>
@@ -1049,7 +1080,7 @@ function PacingPanel({ s, onSave, busy }: { s: Settings; onSave: (p: Partial<Set
             ))}
           </span>
         </div>
-        {row("Calls per number per day", "Each caller ID stops at this many calls a day (all dialers); the next number takes over", "number_daily_cap", 10, 450, 5)}
+        {row("Calls per number per day", "Each caller ID stops at this many calls a day (all dialers); the next number takes over", "number_daily_cap", 10, 100, 5)}
         <label className="flex items-center justify-between gap-3 py-1.5" title="A new number starts at 20 calls a day and grows to the limit over 2 weeks">
           <span className="text-xs text-ink-soft">Warm up new numbers</span>
           <input type="checkbox" checked={d.warmup} onChange={(e) => setD({ ...d, warmup: e.target.checked })} className="h-4 w-4 accent-[var(--accent)]" />
@@ -1205,7 +1236,7 @@ export default function ColdCalling() {
       <div className="grid gap-4 xl:grid-cols-3">
         <div className="space-y-4 xl:col-span-2">
           <ListsPanel lists={ov.lists} removed={ov.removed_lists} reload={load} limitPct={limit} />
-          <NumbersPanel numbers={ov.numbers} reload={load} />
+          <NumbersPanel numbers={ov.numbers} byCarrier={ov.numbers_by_carrier} reload={load} />
           <PeoplePanel hourStart={r.hour_start} hourEnd={r.hour_end} counts={counts} dials={r.dials_per_set} />
         </div>
         <div className="space-y-4">

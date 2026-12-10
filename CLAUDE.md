@@ -311,13 +311,14 @@ Manager on the Dialer when an admin put them on Power Dialer (or Both). Rules li
   a different one on day 3, kept day 4, switch day 5… (`schedule.keep_number`). A
   call-back uses the number they last heard.
 - **Number protection + laws** (spam-flag research, 2026-11-24, migration 081): each caller ID has a
-  daily cap (`number_daily_cap`, default 50, counts every dialer) with warm-up (new number 20/day →
+  daily cap (`number_daily_cap`, 50, max 100 — Stan 2026-12-10, migration 096; counts every dialer) with warm-up (new number 20/day →
   full cap over 14 days) and can be rested (`engine.NumberBook`, `POST /cold/numbers/rest`); a
   rejected/busy call ends the day's attempt (no 3 s redial); `dials_per_day` 2 or 3; FL/OK leads get
   ≤3 dials per rolling 24 h incl. callbacks (`schedule.wait_for_24h_limit`); a list dials only within
   31 days of its national DNC check (`cold_lists.dnc_checked_on`, `POST /cold/lists/{id}/dnc-check`);
   Medicare rows are skipped on upload (`lists.is_medicare`). "Our numbers" panel = calls/cap +
-  2-day vs 2-week answer rate (`schedule.looks_flagged`).
+  2-day vs 2-week answer rate (`schedule.looks_flagged`). A SignalWire / Telnyx switch shows each carrier's numbers
+  (`lists.numbers_by_carrier`); only the calling carrier's are dialed (others view-only).
 - **Agents on a call** (Stan 2026-12-10, migration 094 — was 5-7 / 13+ since 083; `engine.agent_capacity`,
   `schedule.predials`): free agents get full lines; an agent ON a call gets ONE pre-dialed line from 15 min
   until 20 min, none after 20 (every agent past 20 = no dialing until one is free); hung up but still

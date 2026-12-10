@@ -180,10 +180,10 @@ class NumberBook:
     """Our caller IDs right now: calls each made today (every dialer, outbound), its
     cap for today (warm-up for new numbers) and which ones are resting."""
 
-    def __init__(self, db: Session, s: ColdDialerSettings, now: datetime):
+    def __init__(self, db: Session, s: ColdDialerSettings, now: datetime, fleet: list[str] | None = None):
         from app.voice_dialer import service as vs
 
-        self.fleet = vs.fleet_numbers()
+        self.fleet = vs.fleet_numbers() if fleet is None else fleet
         self.rested = rested(s, now)
         day0 = _day_start(now)
         self.used: dict[str, int] = {}
