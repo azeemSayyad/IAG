@@ -141,6 +141,7 @@ pages, `prefs-extras.js` / `services/error-boundary.js` (injected links), and
   a logged sale (any person on the application, not in Trash) or a call/lead marked Sale. Checked on
   Power Dialer upload (`skipped.sold`), before every Auto / Power dial (lead -> `ALREADY_SOLD` /
   cold `SOLD`), before a pool offer, before an Auto Dialer campaign text. Not HealthSherpa campaigns.
+  Our test phones (`SOLD_CHECK_EXEMPT_NUMBERS`, default +15613984653, +15613038366) are never "sold".
 - **Live calls** come from overview `live` (`service.live_attempts`: every call still live, any age),
   NOT `recent` (30 newest attempts) — with the Power Dialer's 3 dials per person a long call fell
   out of `recent` within minutes and vanished with its Listen button (Stan, 2026-12-04).

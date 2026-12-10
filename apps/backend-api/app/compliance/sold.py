@@ -8,10 +8,12 @@ A number counts as sold when:
 Checked on Power Dialer upload, right before every Auto / Power Dialer dial, before
 a pool lead is offered, and before an Auto Dialer campaign text is sent.
 HealthSherpa campaigns don't use it: authorizing existing clients is their job.
+Our own test phones (SOLD_CHECK_EXEMPT_NUMBERS) are never "sold".
 """
 from sqlalchemy import func, literal_column
 from sqlalchemy.orm import Session
 
+from app.core.config import settings
 from app.models.compliance import Deal
 from app.models.sms import SmsLead, VoiceCallAttempt
 from app.voice_dialer.replies import last10
@@ -30,9 +32,15 @@ def _stored_as(keys: list[str]) -> list[str]:
     return [prefix + k for k in keys for prefix in ("+1", "1", "")]
 
 
+def exempt_keys() -> set[str]:
+    """Last-10-digit keys of our test phones: never counted as sold."""
+    return {k for k in (last10(n) for n in (settings.SOLD_CHECK_EXEMPT_NUMBERS or "").split(",")) if len(k) == 10}
+
+
 def sold_numbers(db: Session, tenant_id, phones) -> set[str]:
     """The last-10-digit keys of these phones that are already sold."""
-    keys = sorted({k for k in (last10(p) for p in phones if p) if len(k) == 10})
+    skip = exempt_keys()
+    keys = sorted({k for k in (last10(p) for p in phones if p) if len(k) == 10 and k not in skip})
     out: set[str] = set()
     for i in range(0, len(keys), CHUNK):
         part = keys[i:i + CHUNK]

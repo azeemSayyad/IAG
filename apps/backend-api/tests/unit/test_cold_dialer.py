@@ -1593,3 +1593,14 @@ def test_dial_again_only_once_everyone_was_called(env):
     env.db.expire_all()
     lead = env.db.query(ColdLead).filter(ColdLead.list_id == out["id"]).one()
     assert lead.status == "READY" and lead.hours_tried == 0 and lead.set_date is not None   # still not again today
+
+
+def test_our_test_phones_are_never_sold(env, monkeypatch):
+    from app.compliance.sold import is_sold
+    from app.core.config import settings
+
+    monkeypatch.setattr(settings, "SOLD_CHECK_EXEMPT_NUMBERS", "+13055553000")
+    _sale(env, "(305) 555-3000")
+    _sale(env, "(305) 555-3001")
+    assert not is_sold(env.db, env.tenant, "+1 305 555 3000")      # test phone: sale ignored
+    assert is_sold(env.db, env.tenant, "305-555-3001")
