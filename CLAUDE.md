@@ -212,8 +212,13 @@ tick, every 10 min, production only — a local run never touches the live numbe
   Compatibility ids: hangup/transfer fall back to `calling.end` / `calling.transfer`; mute/coach re-joins
   the room with new SWML (participant ids differ — whisper/coach via SWML `coach` is UNVERIFIED live).
   Browser SDK `@signalwire/js` 4.0.0-rc.5 (`voice.ts` `signalwirePhone`; the token response says `provider`).
-- Verified live 2026-12-10: subscriber + token, ringing a browser, SWML join, browser leg visible + mutable in
-  the Compatibility conference API. Not yet verified live: a full dialer call (account ran out of balance).
+- Recording: SignalWire fixes a room's recording when the room is CREATED and the agent's browser usually
+  gets there first, so on SignalWire `agent_call_script` asks for it too (SWML `recording_status_callback_event_type:
+  cxml` = the form fields `normalize` reads). Browser SDK: ONE session only (`persistSession:false`,
+  `skipRegister`, failed sign-in = disconnect) — a leftover session stole the line's media (stuck "connecting").
+- Verified live 2026-12-10 (local API + ngrok, fake customer = our own number): agent line, Auto Dialer call,
+  answer -> bridged (agent hears the customer ~2 s after answer), back to own room, recording saved; the
+  3-tries/24 h rule. Not verified: whisper/coach, inbound callers, Power Dialer, voicemail verdicts.
 
 ## Call recordings on sales — `app/compliance/call_recordings.py` (Stan, 2026-12-02)
 

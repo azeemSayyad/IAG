@@ -309,18 +309,18 @@ def create_call(*, to: str, from_: str, answer_url: str, event_url: str, ring_se
     pickup. Returns the CallSid."""
     if simulating():
         return "sim-" + uuid.uuid4().hex
-    form: list[tuple[str, str]] = [
-        ("To", e164(to)), ("From", e164(from_)), ("Url", answer_url), ("Method", "POST"),
-        ("StatusCallback", event_url), ("StatusCallbackMethod", "POST"),
-        ("Timeout", str(max(5, min(int(ring_seconds), 120)))),
-    ]
-    form += [("StatusCallbackEvent", e) for e in ("initiated", "ringing", "answered", "completed")]
+    form: dict = {
+        "To": e164(to), "From": e164(from_), "Url": answer_url, "Method": "POST",
+        "StatusCallback": event_url, "StatusCallbackMethod": "POST",
+        "StatusCallbackEvent": ["initiated", "ringing", "answered", "completed"],   # repeated field
+        "Timeout": str(max(5, min(int(ring_seconds), 120))),
+    }
     if settings.VOICE_MACHINE_DETECTION if detect is None else detect:
         # In the background: the answer URL runs on pickup and the verdict
         # (AnsweredBy human / machine_*) arrives as an event.
-        form += [("MachineDetection", "Enable"), ("AsyncAmd", "true"),
-                 ("AsyncAmdStatusCallback", event_url), ("AsyncAmdStatusCallbackMethod", "POST"),
-                 ("MachineWordsThreshold", str(MACHINE_WORDS))]
+        form.update({"MachineDetection": "Enable", "AsyncAmd": "true",
+                     "AsyncAmdStatusCallback": event_url, "AsyncAmdStatusCallbackMethod": "POST",
+                     "MachineWordsThreshold": str(MACHINE_WORDS)})
     data = _request("POST", _laml("/Calls"), form=form)
     sid = data.get("sid")
     if not sid:
@@ -496,8 +496,10 @@ def to_swml(script: list[dict]) -> dict:
                 jc["coach"] = str(item["coach"])
             rec = telnyx._url0(item.get("eventUrl")) if item.get("record") else None
             if rec:
+                # cxml = the Twilio-style form (RecordingUrl…) normalize() already reads.
                 jc.update({"record": "record-from-start", "recording_status_callback": rec,
-                           "recording_status_callback_event": "completed"})
+                           "recording_status_callback_event": "completed",
+                           "recording_status_callback_event_type": "cxml"})
             out.append({"join_conference": jc})
         elif action == "talk":
             out.append({"play": {"url": f"say:{item.get('text') or ''}"}})
@@ -574,6 +576,12 @@ def normalize(data: dict) -> dict:
             out["status"] = {"busy": "busy", "noanswer": "timeout"}.get(str(p["end_reason"]).lower(), "failed")
         return out
     if str(data.get("event_type") or "").startswith("calling."):
+        p = data.get("params") or {}
+        rec = p.get("record") if isinstance(p.get("record"), dict) else {}
+        url = p.get("recording_url") or p.get("url") or rec.get("url")
+        if url:                                      # a recording in the relay (JSON) format
+            return {"browser": True, "recording_url": url, "recording_uuid": p.get("recording_id") or p.get("id"),
+                    "duration": str(p.get("duration") or rec.get("duration") or ""), "raw": data}
         return {"browser": True, "raw": data}       # conference / other relay events: nothing to do
     return telnyx.normalize(data)
 

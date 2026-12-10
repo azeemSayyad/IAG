@@ -159,9 +159,20 @@ type SwCall = {
   sendDigits(d: string): Promise<void>;
 };
 
+let swClient: { disconnect(): Promise<void> } | null = null;
+
 async function signalwirePhone(token: string): Promise<Phone> {
   const { SignalWire, StaticCredentialProvider } = await import("@signalwire/js");
-  const c = new SignalWire(new StaticCredentialProvider({ token }));
+  // One session only: no cached credential, no auto-register, no re-attaching old
+  // calls — a half-failed session left alive signs in later by itself and steals
+  // the line's media (seen 2026-12-10: answered, stuck on "connecting").
+  swClient?.disconnect().catch(() => undefined);
+  const c = new SignalWire(new StaticCredentialProvider({ token }), {
+    persistSession: false,
+    skipRegister: true,
+    reconnectAttachedCalls: false,
+  });
+  swClient = c;
   let audio = document.getElementById("sw-remote-audio") as HTMLAudioElement | null;
   if (!audio) {
     audio = Object.assign(document.createElement("audio"), { id: "sw-remote-audio", autoplay: true });
@@ -174,10 +185,16 @@ async function signalwirePhone(token: string): Promise<Phone> {
   const seen = new Set<string>();
   let waiting: ((id: string) => void)[] = [];
 
-  await Promise.race([
-    c.register(),
-    new Promise((_r, reject) => window.setTimeout(() => reject(new Error("SignalWire did not connect")), 15000)),
-  ]);
+  try {
+    await Promise.race([
+      c.register(),
+      new Promise((_r, reject) => window.setTimeout(() => reject(new Error("SignalWire did not connect")), 15000)),
+    ]);
+  } catch (e) {
+    if (swClient === c) swClient = null;
+    c.disconnect().catch(() => undefined);
+    throw e;
+  }
 
   // The connection can blink while the SDK recovers; only a long outage drops the phone.
   let lostTimer = 0;

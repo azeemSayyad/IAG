@@ -1305,11 +1305,17 @@ def room_only_script(att: VoiceCallAttempt) -> list[dict]:
 
 def agent_call_script(agent_user_id, att: VoiceCallAttempt) -> list[dict]:
     """The agent's side: join the call's room; when it closes, carry on to the
-    next action — straight back to their own parked room, ready for the next."""
-    return [{
+    next action — straight back to their own parked room, ready for the next.
+    SignalWire fixes a room's recording when the room is CREATED, and the agent's
+    browser usually gets there first — so on SignalWire the agent's side asks for
+    the recording too (seen live 2026-12-10: no recording otherwise)."""
+    room: dict = {
         "action": "conversation", "name": call_room(att),
         "startOnEnter": True, "endOnExit": False,
-    }] + agent_room_script(agent_user_id)
+    }
+    if settings.CALL_RECORDING_ENABLED and carrier.active_name() == carrier.SIGNALWIRE:
+        room.update({"record": True, "eventUrl": [_url("recording", a=att.id)], "eventMethod": "POST"})
+    return [room] + agent_room_script(agent_user_id)
 
 
 def abandon_script(s: VoiceDialerSettings, att: VoiceCallAttempt) -> list[dict]:
