@@ -44,6 +44,9 @@ type Status = {
   break_reason?: string | null;
   break_started_at?: string | null;
   yes_waiting?: number;
+  /** Which systems an admin lets this agent use (Agents page): both | sms (Leads) | dialer. */
+  work_allowed?: "both" | "sms" | "dialer";
+  work_allowed_until?: string | null;
 };
 
 const BREAK_REASONS = ["Lunch", "Bathroom", "Meeting", "Personal", "Other"];
@@ -275,6 +278,7 @@ export default function SmsQueue() {
     s.on("sms:lead_assigned", onAssigned);
     s.on("sms:new_message", onMessage);
     s.on("voice:logged_out", onLoggedOut);
+    s.on("work:allowed", nudge);   // an admin turned Leads or Dialer on/off for me
     plain.forEach((e) => s.on(e, nudge));
     window.addEventListener("voice:card", nudge);
     return () => {
@@ -283,6 +287,7 @@ export default function SmsQueue() {
       s.off("sms:lead_assigned", onAssigned);
       s.off("sms:new_message", onMessage);
       s.off("voice:logged_out", onLoggedOut);
+      s.off("work:allowed", nudge);
       plain.forEach((e) => s.off(e, nudge));
     };
   }, [refresh]);
@@ -332,7 +337,9 @@ export default function SmsQueue() {
     autoJoinedRef.current = true;
     setSearchParams({}, { replace: true });           // clear the flag from the router's location
     if ((status.status ?? "OFFLINE") !== "OFFLINE") return;
-    const m = getWorkMode(); // back in the system they chose; none chosen yet → the chooser asks
+    let m = getWorkMode(); // back in the system they chose; none chosen yet → the chooser asks
+    const only = status.work_allowed;
+    if (only === "sms" || only === "dialer") m = only;   // an admin allows only one
     if (m === "sms") join();
     else if (m) setReady(true);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -475,12 +482,18 @@ export default function SmsQueue() {
   }
   // Pick (from Offline) or switch (while online) the ONE system this agent works.
   async function chooseMode(m: WorkMode) {
+    if (!allows[m]) return;
     setWorkMode(m);
     if (m === "dialer") return setReady(true);
     if (st === "OFFLINE") return join();
     return setReady(false); // Dialer → Leads: line closes, the pool offers a lead now
   }
   const mode: WorkMode = callsReady ? "dialer" : "sms";
+  // An admin may allow only Leads or only the Dialer (Stan, 2026-12-10; Agents page).
+  const workAllowed = status?.work_allowed ?? "both";
+  const allows: Record<WorkMode, boolean> = { sms: workAllowed !== "dialer", dialer: workAllowed !== "sms" };
+  const allowedUntil = status?.work_allowed_until ? "today" : "until your manager changes it";
+  const onlyNote = workAllowed === "both" ? "" : `Your manager set you to ${workAllowed === "sms" ? "Leads" : "Dialer"} only ${allowedUntil}.`;
   const MODE_LABEL: Record<WorkMode, string> = { sms: "Leads", dialer: "Dialer" };
   const MODE_ON: Record<WorkMode, string> = {
     sms: "Leads: leads come in the popup — no calls.",
@@ -489,7 +502,11 @@ export default function SmsQueue() {
   const usable: Record<WorkMode, boolean> = { sms: true, dialer: dialerUsable };
   const offReason: Record<WorkMode, string> = { sms: "", dialer: dialerOffReason };
   const switchLocked = (current && current.status === "IN_PROGRESS") || st === "ON_CALL";
-  const modeSwitch = (
+  const modeSwitch = workAllowed !== "both" ? (
+    <span className="flex h-9 items-center rounded-lg border border-hairline bg-black/5 px-3 text-sm font-semibold text-ink-muted" title={onlyNote}>
+      {workAllowed === "sms" ? "Leads only" : <>Dialer only<span className="ml-1 text-[11px] font-medium">· {CAMPAIGN_LABEL[campaign]}</span></>}
+    </span>
+  ) : (
     <div
       role="radiogroup"
       aria-label="Work mode"
@@ -560,7 +577,7 @@ export default function SmsQueue() {
             ? "Waiting for the next lead…"
             : dialerUsable
               ? `Waiting for a live call · ${CAMPAIGN_LABEL[campaign]}…`
-              : `${dialerOffReason} Switch to Leads to work the pool.`}
+              : allows.sms ? `${dialerOffReason} Switch to Leads to work the pool.` : dialerOffReason}
         </div>
       )}
       {/* Control bar — turns amber while on break (matches the reference design) */}
@@ -690,9 +707,10 @@ export default function SmsQueue() {
         <div className="glass rounded-2xl p-6 sm:p-8">
           <div className="text-center">
             <h3 className="text-lg font-semibold text-ink">How are you working today?</h3>
-            <p className="mt-1 text-sm text-ink-muted">Pick one. You can switch any time from the top bar.</p>
+            <p className="mt-1 text-sm text-ink-muted">{onlyNote || "Pick one. You can switch any time from the top bar."}</p>
           </div>
-          <div className="mx-auto mt-5 grid max-w-3xl gap-3 sm:grid-cols-2">
+          <div className={`mx-auto mt-5 grid gap-3 ${workAllowed === "both" ? "max-w-3xl sm:grid-cols-2" : "max-w-md"}`}>
+            {allows.sms && (
             <button
               onClick={() => chooseMode("sms")}
               disabled={busy || readyBusy}
@@ -704,6 +722,8 @@ export default function SmsQueue() {
               <span className="text-base font-semibold text-ink">Leads</span>
               <span className="text-sm text-ink-muted">Leads pop up for you to accept and work. No dialer calls.</span>
             </button>
+            )}
+            {allows.dialer && (
             <button
               onClick={() => chooseMode("dialer")}
               disabled={busy || readyBusy || !dialerUsable}
@@ -724,6 +744,7 @@ export default function SmsQueue() {
                 </span>
               )}
             </button>
+            )}
           </div>
         </div>
       )}

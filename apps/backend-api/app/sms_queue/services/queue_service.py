@@ -143,6 +143,22 @@ def _dispatch_sms(
         return "FAILED", None, None, str(exc)
 
 
+WORK_ALLOWED = ("both", "sms", "dialer")
+
+
+def allowed_work(agent: SmsQueueAgent | None, now: datetime | None = None) -> str:
+    """Which systems an admin lets this agent use (Stan, 2026-12-10; migration 097):
+    "both" (default), "sms" = Leads only, "dialer" = Dialer only. A "just today"
+    choice (work_allowed_until) is over at that time = both again."""
+    if agent is None:
+        return "both"
+    w = agent.work_allowed if agent.work_allowed in WORK_ALLOWED else "both"
+    until = agent.work_allowed_until
+    if w != "both" and until is not None and until <= (now or _now()):
+        return "both"
+    return w
+
+
 def _get_or_create_agent(db: Session, tenant_id: str, user_id: str) -> SmsQueueAgent:
     agent = (
         db.query(SmsQueueAgent)
@@ -334,7 +350,7 @@ def _try_assign(db: Session, tenant_id: str, exclude_user_id: str | None = None)
         # "Auto dialer" mode (voice_ready) = phones only: never offered a pool
         # lead, even while the dialer is idle — the agent picks ONE system
         # (owner, 2026-11-17: the pool popup blocked the dialer switch).
-        if agent.voice_ready:
+        if agent.voice_ready or allowed_work(agent) == "dialer":
             continue
         lead = _next_queued_lead(
             db, tenant_id, exclude_lead_ids=_passed_lead_ids(db, tenant_id, agent.user_id)
@@ -365,6 +381,9 @@ def _try_assign(db: Session, tenant_id: str, exclude_user_id: str | None = None)
 
 def join(db: Session, tenant_id: str, user_id: str) -> tuple[dict, list[dict]]:
     agent = _get_or_create_agent(db, tenant_id, user_id)
+    if allowed_work(agent) == "dialer":   # an admin turned Leads off for them
+        db.commit()
+        return {"status": agent.status, "blocked": "not_allowed", "work_allowed": "dialer"}, []
     close_break(db, tenant_id, user_id)
     agent.status = "AVAILABLE"
     agent.voice_ready = False  # "SMS leads" mode: pool only, no dialer calls
@@ -1163,6 +1182,10 @@ def get_status(db: Session, tenant_id: str, user_id: str) -> dict:
         "break_reason": brk.reason if brk else None,
         "break_started_at": brk.started_at.isoformat() if brk and brk.started_at else None,
         "yes_waiting": int(yes_waiting),
+        # Leads / Dialer an admin allows (both | sms | dialer) — Lead Manager shows only those.
+        "work_allowed": allowed_work(agent),
+        "work_allowed_until": agent.work_allowed_until.isoformat()
+        if agent.work_allowed_until and allowed_work(agent) != "both" else None,
     }
 
 

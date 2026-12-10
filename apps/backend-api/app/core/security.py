@@ -1,6 +1,7 @@
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 import secrets
+import time
 
 from jose import JWTError, jwt
 from passlib.context import CryptContext
@@ -32,14 +33,16 @@ def create_access_token(data: dict, expires_delta: Optional[timedelta] = None) -
     expire = datetime.now(timezone.utc) + (
         expires_delta or timedelta(minutes=settings.JWT_ACCESS_TOKEN_EXPIRE_MINUTES)
     )
-    to_encode.update({"exp": expire, "type": "access"})
+    # iat as a float: an admin sign-out (users.signed_out_at) refuses tokens issued
+    # before it, and a sign-in a moment after must not land in the same second.
+    to_encode.update({"exp": expire, "type": "access", "iat": time.time()})
     return jwt.encode(to_encode, settings.JWT_SECRET, algorithm=settings.JWT_ALGORITHM)
 
 
 def create_refresh_token(data: dict) -> str:
     to_encode = data.copy()
     expire = datetime.now(timezone.utc) + timedelta(days=settings.JWT_REFRESH_TOKEN_EXPIRE_DAYS)
-    to_encode.update({"exp": expire, "type": "refresh"})
+    to_encode.update({"exp": expire, "type": "refresh", "iat": time.time()})
     return jwt.encode(to_encode, settings.JWT_SECRET, algorithm=settings.JWT_ALGORITHM)
 
 
@@ -70,6 +73,24 @@ def decode_token(token: str) -> dict:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid token")
 
 
+def signed_out(payload: dict, user) -> bool:
+    """True when an admin signed this user out of the portal (Agents page -> Log out)
+    after this token was issued. Tokens from before 097 carry no iat: refused too."""
+    at = getattr(user, "signed_out_at", None)
+    if at is None:
+        return False
+    iat = payload.get("iat")
+    try:
+        return iat is None or float(iat) < at.timestamp()
+    except (TypeError, ValueError):
+        return True
+
+
+def check_signed_out(payload: dict, user) -> None:
+    if signed_out(payload, user):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Signed out")
+
+
 def get_current_user(
     credentials: HTTPAuthorizationCredentials = Depends(security_scheme),
     db: Session = Depends(get_db),
@@ -85,6 +106,7 @@ def get_current_user(
     user = db.query(User).filter(User.id == user_id, User.deleted_at.is_(None)).first()
     if not user:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="User not found")
+    check_signed_out(payload, user)
     return user
 
 

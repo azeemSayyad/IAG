@@ -69,6 +69,8 @@ async def join(
         return {"status": "OFFLINE", "blocked": "admin"}
     data, events = queue_service.join(db, tenant_id, str(user.id))
     await _flush(events)
+    if data.get("blocked"):
+        return data
     # Joining = "SMS leads" mode, so an open auto-dialer headset line closes.
     try:
         from starlette.concurrency import run_in_threadpool

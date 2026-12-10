@@ -334,37 +334,119 @@ def test_admin_hangup_closes_a_call_the_carrier_no_longer_has(env, monkeypatch):
         service.admin_hangup(env.db, env.tenant, str(att.id))
 
 
-def test_admin_logout_takes_the_agent_offline_with_a_message(env):
+def test_admin_logout_signs_the_agent_out_of_the_portal_with_a_message(env):
+    """Stan, 2026-12-10: Log out = out of the WHOLE portal, they sign in again."""
+    import time
+
+    from app.core.security import create_access_token, decode_token, signed_out
     from app.models.notification import Notification
+    from app.voice_dialer import signout
 
     amy, a = env.agent("Amy")
     boss = _admin(env)
-    out, events = service.admin_logout(env.db, env.tenant, boss, str(amy.id), "  Please take your\nbreak now  ")
+    before = decode_token(create_access_token({"sub": str(amy.id)}))
+    assert not signed_out(before, amy)
+    out, events = signout.request_logout(env.db, env.tenant, boss, str(amy.id), "  Please take your\nbreak now  ")
     env.db.refresh(a)
-    assert out["ok"] and a.status == "OFFLINE" and a.voice_ready is False
+    env.db.refresh(amy)
+    assert out["ok"] and out["pending"] is False and a.status == "OFFLINE" and a.voice_ready is False
     assert "leg-Amy" in env.hangups and a.voice_leg_uuid is None          # their phone line closed
-    told = [e for e in events if e["event"] == "voice:logged_out"]
+    assert amy.signed_out_at is not None and signed_out(before, amy)      # old sign-in refused
+    assert signed_out({"sub": str(amy.id)}, amy)                           # a token from before 097 too
+    time.sleep(0.01)
+    assert not signed_out(decode_token(create_access_token({"sub": str(amy.id)})), amy)   # signing in again works
+    told = [e for e in events if e["event"] == "auth:signed_out"]
     assert told and told[0]["id"] == str(amy.id) and told[0]["to"] == "agent"
     assert told[0]["data"] == {"by": "Stan L", "message": "Please take your break now"}
     n = env.db.query(Notification).filter(Notification.user_id == amy.id).one()
     assert "Stan L logged you out" in n.title and n.body == "Please take your break now"
 
 
-def test_admin_logout_without_a_message_and_refused_mid_call(env):
-    amy, a = env.agent("Amy")
-    bob, _ = env.agent("Bob")
-    boss = _admin(env)
-    _, events = service.admin_logout(env.db, env.tenant, boss, str(bob.id), "")
-    assert [e["data"]["message"] for e in events if e["event"] == "voice:logged_out"] == [None]
+def test_admin_logout_on_a_call_waits_for_the_call_and_its_result(env):
+    from app.voice_dialer import signout
 
+    amy, a = env.agent("Amy")
+    boss = _admin(env)
     _, _, att = _call(env)
     assert str(att.agent_user_id) == str(amy.id)
-    with pytest.raises(ValueError, match="on a call"):
-        service.admin_logout(env.db, env.tenant, boss, str(amy.id), "x")
+    out, events = signout.request_logout(env.db, env.tenant, boss, str(amy.id), "")
     env.db.refresh(a)
-    assert a.status != "OFFLINE"                                          # nobody cut off by surprise
-    with pytest.raises(ValueError, match="not_found"):
-        service.admin_logout(env.db, env.tenant, boss, "not-a-uuid", None)
+    assert out["pending"] is True and a.logout_pending_at is not None and a.status != "OFFLINE"
+    assert not [e for e in events if e["event"] == "auth:signed_out"]       # nobody cut off by surprise
+    assert att.status == "CONNECTED" and att.call_uuid not in env.hangups
+    signout.sweep(env.db, env.tenant)                                       # still on the call
+    env.db.refresh(a)
+    assert a.logout_pending_at is not None and amy.signed_out_at is None
+
+    # Call over, result not saved yet (lead held / ON_CALL) -> still waiting.
+    att.status = "COMPLETED"
+    a.status = "ON_CALL"
+    env.db.commit()
+    signout.sweep(env.db, env.tenant)
+    env.db.refresh(a)
+    assert a.logout_pending_at is not None and amy.signed_out_at is None
+
+    # Result saved -> signed out on the next sweep (dialer tick).
+    a.status = "AVAILABLE"
+    a.current_lead_id = None
+    env.db.commit()
+    events = signout.sweep(env.db, env.tenant)
+    env.db.refresh(a)
+    env.db.refresh(amy)
+    assert a.logout_pending_at is None and a.status == "OFFLINE" and amy.signed_out_at is not None
+    assert [e["data"]["by"] for e in events if e["event"] == "auth:signed_out"] == ["Stan L"]
+
+
+def test_admin_logout_cancel_and_refusals(env):
+    from app.voice_dialer import signout
+
+    amy, a = env.agent("Amy")
+    boss = _admin(env)
+    _call(env)
+    signout.request_logout(env.db, env.tenant, boss, str(amy.id), None)
+    signout.cancel_logout(env.db, env.tenant, str(amy.id))
+    env.db.refresh(a)
+    assert a.logout_pending_at is None
+    with pytest.raises(signout.SignoutError, match="Not found"):
+        signout.request_logout(env.db, env.tenant, boss, "not-a-uuid", None)
+    with pytest.raises(signout.SignoutError, match="yourself"):
+        signout.request_logout(env.db, env.tenant, boss, str(boss.id), None)
+
+
+def test_leads_or_dialer_turned_off_per_agent(env):
+    """Stan, 2026-12-10: an admin turns Leads or Dialer off for an agent (or keeps both),
+    just for today or until changed."""
+    from datetime import timedelta
+
+    from app.sms_queue.services import queue_service as qs
+    from app.voice_dialer import signout
+
+    amy, a = env.agent("Amy")                       # on the Dialer, waiting, line open
+    boss = _admin(env)
+    out, _ = signout.set_work_allowed(env.db, env.tenant, boss, str(amy.id), "sms", today_only=True)
+    env.db.refresh(a)
+    assert out["allowed"] == "sms" and out["until"] and a.work_allowed_until > datetime.now(timezone.utc)
+    assert a.status == "OFFLINE" and a.voice_ready is False                # idle on a system turned off
+    with pytest.raises(PermissionError):
+        service.set_ready(env.db, env.tenant, str(amy.id), True)
+    qs.join(env.db, env.tenant, str(amy.id))                               # Leads still fine
+    assert qs.get_status(env.db, env.tenant, str(amy.id))["work_allowed"] == "sms"
+
+    # "Just today" is over -> both again.
+    a.work_allowed_until = datetime.now(timezone.utc) - timedelta(minutes=1)
+    env.db.commit()
+    assert qs.allowed_work(a) == "both"
+    signout.sweep(env.db, env.tenant)
+    env.db.refresh(a)
+    assert a.work_allowed == "both" and a.work_allowed_until is None
+
+    # Dialer only, until changed: Join (pool) refused.
+    out, _ = signout.set_work_allowed(env.db, env.tenant, boss, str(amy.id), "dialer")
+    assert out["until"] is None
+    data, _ = qs.join(env.db, env.tenant, str(amy.id))
+    assert data["blocked"] == "not_allowed"
+    with pytest.raises(signout.SignoutError):
+        signout.set_work_allowed(env.db, env.tenant, boss, str(amy.id), "nope")
 
 
 # ---- Stan, 2026-12-05: live people cut off as voicemail / sold clients called -------------------

@@ -919,6 +919,14 @@ def _tick(db: Session, tenant_id) -> list[dict]:
         db.rollback()
         logger.warning("voice dialer: closing ended listen-ins failed: %s", exc)
     try:
+        from app.voice_dialer import signout
+
+        # Admin log outs waiting for a call to end; Leads / Dialer an admin turned off.
+        events += signout.sweep(db, tenant_id)
+    except Exception as exc:
+        db.rollback()
+        logger.warning("voice dialer: admin log out / work sweep failed: %s", exc)
+    try:
         collect_recordings(db, tenant_id)
     except Exception as exc:
         db.rollback()
@@ -1881,6 +1889,9 @@ def set_ready(db: Session, tenant_id, user_id: str, on: bool, mode: str | None =
     Off: closes the line at once (no carrier minutes) and they are back on the
     regular pool, so the next pool lead is offered straight away."""
     agent = qs._get_or_create_agent(db, tenant_id, user_id)
+    if on and qs.allowed_work(agent) == "sms":   # an admin turned the Dialer off for them
+        db.commit()
+        raise PermissionError("An admin has set you to Leads only")
     agent.voice_ready = bool(on)
     if mode in VOICE_MODES:
         agent.voice_mode = mode
@@ -1999,63 +2010,6 @@ def admin_hangup(db: Session, tenant_id, attempt_id) -> tuple[dict, list[dict]]:
         db.commit()
         return {"ok": True, "closed": True}, events
     return {"ok": True}, []
-
-
-LOGOUT_MESSAGE_MAX = 300
-
-
-def admin_logout(db: Session, tenant_id, admin, user_id: str, message: str | None = None) -> tuple[dict, list[dict]]:
-    """An admin takes an agent offline: no more pool leads, no more calls, their
-    phone line closed, an open break ended — what the idle reaper does, on
-    purpose. A lead they were only offered goes back to the pool; one they are
-    working stays on their list. Refused while they are on a call (hang the
-    call up first, so nobody is cut off by surprise). They get a popup (if the
-    page is open) and a notification, with the admin's optional message."""
-    from app.models.user import User
-    from app.voice_dialer import manual
-
-    try:
-        uid = uuid.UUID(str(user_id))
-    except (ValueError, TypeError):
-        raise ValueError("not_found")
-    agent_user = db.query(User).filter(User.id == uid, User.tenant_id == tenant_id).first()
-    if agent_user is None:
-        raise ValueError("not_found")
-    name = f"{agent_user.first_name or ''} {agent_user.last_name or ''}".strip() or agent_user.email
-    on_call = (
-        db.query(VoiceCallAttempt.id)
-        .filter(VoiceCallAttempt.tenant_id == tenant_id, VoiceCallAttempt.agent_user_id == agent_user.id,
-                VoiceCallAttempt.status == "CONNECTED")
-        .first()
-    )
-    if on_call is not None or manual.live_call(db, agent_user.id) is not None:
-        raise ValueError(f"{name} is on a call — hang the call up first")
-    note = re.sub(r"\s+", " ", (message or "")).strip()[:LOGOUT_MESSAGE_MAX] or None
-
-    _out, events = qs.leave(db, str(tenant_id), str(agent_user.id))   # OFFLINE, voice off, offers back
-    brk = qs._open_break(db, str(tenant_id), str(agent_user.id))
-    if brk is not None:
-        brk.ended_at = _now()
-    db.commit()
-    events += drop_line(db, tenant_id, str(agent_user.id))
-    db.commit()
-
-    by = f"{admin.first_name or ''} {admin.last_name or ''}".strip() or admin.email
-    try:
-        from app.notifications.service import create_notification
-
-        create_notification(db, tenant_id, agent_user.id, type="system",
-                            title=re.sub(r"[<>&]", "", f"{by} logged you out of calls and leads")[:200],
-                            body=re.sub(r"[<>&]", "", note or "Go to Lead Manager to start again."),
-                            link="/sms/#/queue", resource_type="sms_queue_agent", commit=True)
-    except Exception as exc:  # the logout itself already happened
-        db.rollback()
-        logger.warning("admin logout: notification failed: %s", exc)
-    # The agent room (every tab of theirs), like a lead offer — the "user" target
-    # reaches only one socket per user and missed the open Lead Manager.
-    events.append(_evt("agent", agent_user.id, "voice:logged_out", {"by": by, "message": note}))
-    events.append(_evt("user", agent_user.id, "voice:line", {"ready": False}))
-    return {"ok": True, "name": name}, events + tick(db, tenant_id)
 
 
 # ---- Inbound call (client calls our number back) -----------------------------------

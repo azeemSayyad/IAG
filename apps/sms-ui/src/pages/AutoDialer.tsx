@@ -1020,11 +1020,11 @@ export default function AutoDialer() {
   const logOut = async (ag: AgentRow) => {
     setBusy(true);
     try {
-      await api(`/voice/dialer/agents/${ag.user_id}/logout`, {
+      const r = await api<{ message: string }>(`/voice/dialer/agents/${ag.user_id}/logout`, {
         method: "POST",
         body: JSON.stringify({ message: logoutNote.trim() }),
       });
-      setBoardMsg({ text: `${ag.name} is logged out — no more leads or calls until they start again.`, ok: true });
+      setBoardMsg({ text: r.message || `${ag.name} is logged out.`, ok: true });
       setLogoutId(null);
       setLogoutNote("");
       await load();
@@ -1392,8 +1392,8 @@ export default function AutoDialer() {
                     {logoutId !== a.user_id && (
                       <button
                         onClick={() => { setLogoutId(a.user_id); setLogoutNote(""); setBoardMsg(null); }}
-                        disabled={busy || a.state === "on_call"}
-                        title={a.state === "on_call" ? "On a call — hang the call up first (Live calls)" : "Take this agent offline: no more leads or calls"}
+                        disabled={busy}
+                        title={a.state === "on_call" ? "Logs them out of the portal once this call is over and its result saved" : "Sign this agent out of the portal"}
                         className="flex-shrink-0 rounded-lg px-2 py-1 text-xs font-semibold text-danger hover:bg-danger/10 disabled:cursor-not-allowed disabled:opacity-40"
                       >
                         Log out
@@ -1405,7 +1405,9 @@ export default function AutoDialer() {
                       <div className="rounded-xl border border-danger/30 bg-danger/5 p-3">
                         <div className="text-sm font-semibold text-ink">Log out {a.name}?</div>
                         <div className="mt-0.5 text-xs text-ink-muted">
-                          They stop getting leads and calls. A lead they are working stays theirs. They can start again from Lead Manager.
+                          {a.state === "on_call"
+                            ? "They're on a call: they'll be signed out of the portal once it's over and its result is saved. The call is never cut."
+                            : "They're signed out of the whole portal and must sign in again."}
                         </div>
                         <textarea
                           value={logoutNote}

@@ -144,7 +144,7 @@ def jwt_or_api_key(scope: str, jwt_validator):
         if key is not None:
             return str(key.tenant_id)
         # --- JWT fallback (mirrors get_current_user + active + the route's gate) ---
-        from app.core.security import decode_token
+        from app.core.security import check_signed_out, decode_token
         from app.core.tenant import set_current_tenant_id
         from app.models.user import User
 
@@ -158,6 +158,7 @@ def jwt_or_api_key(scope: str, jwt_validator):
             raise HTTPException(status.HTTP_401_UNAUTHORIZED, "User not found")
         if user.status != "active":
             raise HTTPException(status.HTTP_403_FORBIDDEN, "Inactive user")
+        check_signed_out(payload, user)
         jwt_validator(user)
         request.state.tenant_id = str(user.tenant_id)
         set_current_tenant_id(str(user.tenant_id))

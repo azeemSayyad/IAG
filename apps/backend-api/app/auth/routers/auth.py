@@ -12,6 +12,7 @@ from app.core.security import (
     create_refresh_token,
     create_password_reset_token,
     decode_password_reset_token,
+    check_signed_out,
     decode_token,
     get_current_user,
     check_account_lockout,
@@ -150,6 +151,8 @@ def refresh_token(request: RefreshRequest, db: Session = Depends(get_db)):
     user = db.query(User).filter(User.id == user_id, User.deleted_at.is_(None)).first()
     if not user:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="User not found")
+    # An admin signed them out (Agents page): the refresh token dies too.
+    check_signed_out(payload, user)
 
     token_data = {"sub": str(user.id), "tenant_id": str(user.tenant_id), "role": user.role}
     return TokenResponse(

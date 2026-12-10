@@ -188,6 +188,10 @@ async def connect(sid, environ, auth):
             user = db.query(User).filter(User.id == user_id).first()
             if not user or user.deleted_at:
                 raise socketio.exceptions.ConnectionRefusedError("User not found")
+            from app.core.security import signed_out
+
+            if signed_out(payload, user):
+                raise socketio.exceptions.ConnectionRefusedError("Signed out")
 
             tenant_id = str(user.tenant_id)
             role = user.role

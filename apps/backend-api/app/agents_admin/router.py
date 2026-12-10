@@ -7,7 +7,7 @@ from typing import Optional
 
 from urllib.parse import quote
 
-from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
+from fastapi import APIRouter, Body, Depends, File, HTTPException, Query, UploadFile
 from fastapi.responses import RedirectResponse, Response
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
@@ -17,7 +17,7 @@ from app.core.database import get_db
 from app.core.deps import get_current_active_user, get_tenant_id, get_user_from_header_or_query, require_role
 from app.models.user import User
 from app.voice_dialer import monitor
-from app.voice_dialer.router import _audit, _flush, _run
+from app.voice_dialer.router import _audit, _flush, _run, logout_route
 
 router = APIRouter(tags=["agents-admin"])
 
@@ -88,6 +88,53 @@ async def listen(
     await _flush(events)
     return data
 
+
+
+# ---- Log out + Leads / Dialer (Stan, 2026-12-10; app/voice_dialer/signout.py) ------------
+
+class LogoutBody(BaseModel):
+    message: Optional[str] = Field(default=None, max_length=2000)
+
+
+@router.post("/agents-admin/agents/{user_id}/logout")
+async def logout_agent(user_id: str, body: LogoutBody = Body(default=LogoutBody()), db: Session = Depends(get_db),
+                       tenant_id: str = Depends(get_tenant_id), user: User = Depends(_require_owner)):
+    """Sign this person out of the portal now; on a call, once it is over and its result saved."""
+    return await logout_route(db, tenant_id, user, user_id, body.message or "")
+
+
+@router.post("/agents-admin/agents/{user_id}/logout/cancel")
+async def cancel_logout(user_id: str, db: Session = Depends(get_db), tenant_id: str = Depends(get_tenant_id),
+                        user: User = Depends(_require_owner)):
+    from app.voice_dialer import signout
+
+    try:
+        out = await _run(signout.cancel_logout, db, tenant_id, user_id)
+    except signout.SignoutError as exc:
+        raise HTTPException(status_code=exc.status, detail=str(exc))
+    _audit(tenant_id, user, "admin_logout_cancelled", {"agent_user_id": user_id}, "sms_queue_agent")
+    return out
+
+
+class WorkBody(BaseModel):
+    allowed: str = Field(..., max_length=10)          # both | sms | dialer
+    today_only: bool = False
+
+
+@router.post("/agents-admin/agents/{user_id}/work")
+async def set_work(user_id: str, body: WorkBody, db: Session = Depends(get_db),
+                   tenant_id: str = Depends(get_tenant_id), user: User = Depends(_require_owner)):
+    """Leads + Dialer / Leads only / Dialer only, just for today or until changed."""
+    from app.voice_dialer import signout
+
+    try:
+        out, events = await _run(signout.set_work_allowed, db, tenant_id, user, user_id, body.allowed, body.today_only)
+    except signout.SignoutError as exc:
+        raise HTTPException(status_code=exc.status, detail=str(exc))
+    _audit(tenant_id, user, "agent_work_allowed",
+           {"agent_user_id": user_id, "allowed": body.allowed, "today_only": body.today_only}, "sms_queue_agent")
+    await _flush(events)
+    return out
 
 
 # ---- Hiring documents per person (Stan, 2026-12-07) -------------------------------------

@@ -4,7 +4,7 @@ from fastapi import Depends, HTTPException, Query, Request, status
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
-from app.core.security import decode_token, get_current_user
+from app.core.security import check_signed_out, decode_token, get_current_user
 from app.core.permissions import (
     Permission,
     require_permission,
@@ -39,6 +39,7 @@ def get_user_from_header_or_query(
     user = db.query(User).filter(User.id == payload.get("sub"), User.deleted_at.is_(None)).first()
     if not user or user.status != "active":
         raise HTTPException(status_code=401, detail="User not found")
+    check_signed_out(payload, user)
     return user
 
 

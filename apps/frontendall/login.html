@@ -442,6 +442,17 @@ form.has-failed .forgot{display:inline-block;opacity:1;transform:translateY(0)}
     } catch (_) {}
   })();
 
+  // An admin logged this person out (Agents page -> Log out): say who, and their note.
+  (function signedOutNotice(){
+    try {
+      const raw = localStorage.getItem('ebSignedOut');
+      if (!raw) return;
+      localStorage.removeItem('ebSignedOut');
+      const d = JSON.parse(raw) || {};
+      showBanner((d.by || 'An admin') + ' logged you out.' + (d.message ? ' "' + d.message + '"' : '') + ' Sign in again to keep working.');
+    } catch (_) {}
+  })();
+
   function syncRevealState(){
     if(password.value.length > 0) passwordWrap.classList.add('has-content');
     else passwordWrap.classList.remove('has-content');

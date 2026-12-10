@@ -372,7 +372,10 @@ async def dialer_ready(
     """Agent's "Dialer" switch (separate from Join queue). Which campaigns the
     line takes (Auto dialer / Power Dialer / both) is set by an admin
     (/voice/dialer/assignments) — `mode` from the agent is ignored."""
-    await _flush(await _run(service.set_ready, db, tenant_id, str(user.id), on, None))
+    try:
+        await _flush(await _run(service.set_ready, db, tenant_id, str(user.id), on, None))
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
     return await _run(service.agent_state, db, tenant_id, str(user.id))
 
 
@@ -517,16 +520,22 @@ async def admin_logout_agent(
     tenant_id: str = Depends(get_tenant_id),
     user: User = Depends(_require_manager),
 ):
-    """Take an agent offline (no leads, no calls) with an optional message to them."""
-    message = str((body or {}).get("message") or "")
+    """Sign an agent out of the portal (optional message to them). On a call it
+    waits until the call is over and its result saved (signout.py)."""
+    return await logout_route(db, tenant_id, user, user_id, str((body or {}).get("message") or ""))
+
+
+async def logout_route(db: Session, tenant_id, user: User, user_id: str, message: str) -> dict:
+    """Shared by this page and the Agents page."""
+    from app.voice_dialer import signout
+
     try:
-        out, events = await _run(service.admin_logout, db, tenant_id, user, user_id, message)
-    except ValueError as exc:
-        msg = str(exc)
-        raise HTTPException(status_code=404 if msg == "not_found" else 409,
-                            detail="Agent not found" if msg == "not_found" else msg)
-    _audit(tenant_id, user, "dialer_admin_logout",
-           {"agent_user_id": user_id, "message": message[:service.LOGOUT_MESSAGE_MAX] or None}, "sms_queue_agent")
+        out, events = await _run(signout.request_logout, db, tenant_id, user, user_id, message)
+    except signout.SignoutError as exc:
+        raise HTTPException(status_code=exc.status, detail=str(exc))
+    _audit(tenant_id, user, "admin_logout",
+           {"agent_user_id": user_id, "pending": out.get("pending"),
+            "message": message[:signout.MESSAGE_MAX] or None}, "sms_queue_agent")
     await _flush(events)
     await emit_to_tenant(tenant_id, "voice:dialer_updated", {"reason": "admin_logout"})
     return out
@@ -783,6 +792,9 @@ def _user_from_header_or_query(request: Request, token: str | None = Query(None)
     user = db.query(User).filter(User.id == payload.get("sub"), User.deleted_at.is_(None)).first()
     if not user or user.status != "active":
         raise HTTPException(status_code=401, detail="User not found")
+    from app.core.security import check_signed_out
+
+    check_signed_out(payload, user)
     return user
 
 

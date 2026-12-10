@@ -1,5 +1,5 @@
 import { io, type Socket } from "socket.io-client";
-import { getAccessToken } from "./auth";
+import { clearSession, getAccessToken, goToLogin } from "./auth";
 
 // Single shared connection over the SAME /socket.io path the portal already
 // proxies to the backend. Survives navigation within the SPA (HashRouter),
@@ -27,6 +27,16 @@ export function getSocket(): Socket {
     if (socket) socket.io.opts.query = { token: getAccessToken() || "" };
   });
   socket.io.opts.query = { token: getAccessToken() || "" };
+  // An admin logged this person out of the portal (Agents page -> Log out). The
+  // server already refuses their sign-in; leave now, and let the login page say why.
+  socket.on("auth:signed_out", (d: { by?: string; message?: string | null }) => {
+    try {
+      localStorage.setItem("ebSignedOut", JSON.stringify({ by: d?.by || "An admin", message: d?.message || null }));
+    } catch { /* private mode */ }
+    clearSession();
+    disconnectSocket();
+    goToLogin();
+  });
   return socket;
 }
 

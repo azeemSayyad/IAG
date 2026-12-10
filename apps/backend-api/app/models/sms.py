@@ -166,6 +166,18 @@ class SmsQueueAgent(Base):
     # Set by an admin (Stan, 2026-11-26): agents only choose Leads or Dialer.
     voice_mode_set_by = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     voice_mode_set_at = Column(DateTime(timezone=True), nullable=True)
+    # Admin Log out while on a call (migration 097): waits for the call to end and
+    # the result to be saved, then signs them out of the portal (voice_dialer.signout).
+    logout_pending_at = Column(DateTime(timezone=True), nullable=True)
+    logout_pending_by = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    logout_message = Column(String(300), nullable=True)
+    # Which systems the agent may use (migration 097): both | sms (Leads only) |
+    # dialer (Dialer only). work_allowed_until NULL = until an admin changes it;
+    # past it = both again (voice_dialer.signout.allowed_work).
+    work_allowed = Column(String(10), nullable=False, default="both", server_default="both")
+    work_allowed_until = Column(DateTime(timezone=True), nullable=True)
+    work_allowed_set_by = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    work_allowed_set_at = Column(DateTime(timezone=True), nullable=True)
 
     created_at = Column(DateTime(timezone=True), nullable=False, default=_now)
     updated_at = Column(DateTime(timezone=True), nullable=False, default=_now, onupdate=_now)

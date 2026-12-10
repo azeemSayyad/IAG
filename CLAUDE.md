@@ -274,6 +274,17 @@ Click = drawer with their calls (recordings) and breaks.
   while on a call. The real carrier path (Redirect after a room ends, transfer of the listener's leg) is
   UNVERIFIED live — the simulator only fakes the answer. Tests: `tests/unit/test_agents_admin.py`.
 
+- **Log out + Leads / Dialer** (Stan, 2026-12-10, migration 097, `voice_dialer/signout.py`): a **Log out**
+  on every row (and the Auto Dialer's agents box, same route) signs the person out of the WHOLE portal:
+  offline + `users.signed_out_at` → every token issued before it is refused (`core.security.check_signed_out`,
+  in every token check incl. `/auth/refresh` and the socket; tokens carry a float `iat`). On a call / dialing /
+  finishing a lead / working a pool lead it WAITS (`sms_queue_agents.logout_pending_*`, row shows "Logging out
+  after this call" + Cancel) — `signout.sweep` (every dialer tick; saving a result ticks) runs it once free.
+  Never cuts a call (Hang up does that). Socket `auth:signed_out` sends open tabs to login, which shows who + note.
+  **Can use** per agent (`work_allowed` both | sms | dialer, `work_allowed_until` = next Eastern midnight for
+  "today", NULL = until changed): Join refused for Dialer-only, `/voice/dialer/ready` 403 for Leads-only, the
+  pool never offers Dialer-only agents, an idle agent in a turned-off system is taken offline; Lead Manager shows
+  only the allowed card(s) (`/sms/queue/status` `work_allowed`). Tests in `test_inbound_calls.py`.
 - **Hiring documents** (Stan, 2026-12-07, migration 090 `agent_documents`): "📁 Documents" next to each
   person → drawer (`DocumentsDrawer`): upload any files (≤ 25 MB each, ≤ 20 at once; S3 when configured,
   else inline), open / download (`/agents-admin/documents/{id}/file?token=…&download=1`, super_admin +

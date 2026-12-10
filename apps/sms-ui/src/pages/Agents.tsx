@@ -27,9 +27,13 @@ type Stats = {
   deals: number; marked_sale: number; appointments: number; break_seconds: number; breaks: number;
   finishing_seconds: number; leads_worked: number;
 };
+type Work = { allowed: "both" | "sms" | "dialer"; label: string; until: string | null; set_by: string | null; set_at: string | null };
 type Row = {
   user_id: string; name: string; email: string; role: string; role_label: string; legacy: boolean;
   live: Live | null; presence: Presence | null; stats: Stats;
+  /** Log out pressed while they were on a call: runs once the call is over and its result saved. */
+  logout_pending_at?: string | null;
+  work?: Work;
 };
 type List = { agents: Row[]; listen_available: boolean; simulated: boolean };
 type Call = {
@@ -464,6 +468,99 @@ function AgentDrawer({ userId, qs, periodLabel, onClose, now }: {
   );
 }
 
+// ---- Log out + Leads / Dialer (Stan, 2026-12-10; app/voice_dialer/signout.py) ----
+
+const BUSY: Live["state"][] = ["on_call", "dialing", "finishing", "working"];
+const NO_QUEUE_ROLES = ["super_admin", "tenant_admin", "admin", "dev"];   // never work leads or calls
+
+/** Log out → out of the whole portal. On a call it waits for the call to end and its result. */
+function LogoutDialog({ row, onClose, onDone }: { row: Row | null; onClose: () => void; onDone: (msg: string) => void }) {
+  const [note, setNote] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
+  useEffect(() => { setNote(""); setErr(""); }, [row?.user_id]);
+  if (!row) return null;
+  const waits = BUSY.includes(row.live?.state || "offline");
+  async function go() {
+    if (!row) return;
+    setBusy(true);
+    setErr("");
+    try {
+      const r = await api<{ message: string }>(`/agents-admin/agents/${row.user_id}/logout`, {
+        method: "POST", body: JSON.stringify({ message: note.trim() }),
+      });
+      onDone(r.message);
+    } catch (e) {
+      setErr(reason(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 p-4" onClick={onClose}>
+      <div className="w-full max-w-md rounded-2xl bg-white p-5 shadow-xl" onClick={(e) => e.stopPropagation()}>
+        <h3 className="text-base font-bold text-ink">Log out {row.name}?</h3>
+        <p className="mt-1 text-sm text-ink-muted">
+          {waits
+            ? "They're busy right now. They'll be logged out as soon as the call is over and its result is saved. The call is never cut (use Hang up for that)."
+            : "They're signed out of the whole portal now and must sign in again."}
+        </p>
+        <textarea value={note} onChange={(e) => setNote(e.target.value.slice(0, 300))} rows={2}
+          placeholder="Message to them (optional)"
+          className="mt-3 w-full rounded-lg border border-hairline px-2.5 py-1.5 text-sm text-ink" />
+        <div className="text-right text-[11px] text-ink-faint">{note.length}/300</div>
+        {err && <div role="alert" className="mt-2 rounded-lg border border-danger/30 bg-danger/10 px-3 py-2 text-xs font-semibold text-danger">{err}</div>}
+        <div className="mt-3 flex justify-end gap-2">
+          <button className={btnGhost} onClick={onClose}>Cancel</button>
+          <button className="rounded-lg bg-danger px-3 py-1.5 text-xs font-bold text-white hover:opacity-90 disabled:opacity-50"
+            disabled={busy} onClick={go}>
+            {busy ? "Logging out…" : waits ? "Log out after this call" : "Log out"}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+const WORK_CHOICES: [string, string][] = [
+  ["both", "Leads + Dialer"],
+  ["sms:today", "Leads only · today"],
+  ["sms", "Leads only · until changed"],
+  ["dialer:today", "Dialer only · today"],
+  ["dialer", "Dialer only · until changed"],
+];
+
+/** Which systems this agent may use: an admin turns Leads or Dialer off (or keeps both). */
+function WorkCell({ row, onChanged, onError }: { row: Row; onChanged: () => void; onError: (m: string) => void }) {
+  const [busy, setBusy] = useState(false);
+  if (NO_QUEUE_ROLES.includes((row.role || "").toLowerCase())) return <span className="text-xs text-ink-faint">—</span>;
+  const w = row.work;
+  const value = !w || w.allowed === "both" ? "both" : w.until ? `${w.allowed}:today` : w.allowed;
+  async function pick(v: string) {
+    const [allowed, today] = v.split(":");
+    setBusy(true);
+    try {
+      await api(`/agents-admin/agents/${row.user_id}/work`, {
+        method: "POST", body: JSON.stringify({ allowed, today_only: today === "today" }),
+      });
+      onChanged();
+    } catch (e) {
+      onError(reason(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <div>
+      <select value={value} disabled={busy} onChange={(e) => pick(e.target.value)}
+        title={w?.set_by ? `Set by ${w.set_by}${w.set_at ? ` · ${time(w.set_at)}` : ""}` : "Which systems they can use in Lead Manager"}
+        className={`rounded-lg border px-1.5 py-1 text-xs font-semibold ${value === "both" ? "border-hairline bg-white text-ink" : "border-pending/40 bg-pending/10 text-pending"}`}>
+        {WORK_CHOICES.map(([k, label]) => <option key={k} value={k}>{label}</option>)}
+      </select>
+    </div>
+  );
+}
+
 const ORDER: Live["state"][] = ["on_call", "dialing", "finishing", "working", "listening", "waiting", "break", "offline"];
 
 export default function Agents() {
@@ -473,6 +570,8 @@ export default function Agents() {
   const [q, setQ] = useState("");
   const [open, setOpen] = useState<string | null>(null);
   const [docsFor, setDocsFor] = useState<{ id: string; name: string } | null>(null);
+  const [logoutFor, setLogoutFor] = useState<Row | null>(null);
+  const [note, setNote] = useState("");
   const [now, setNow] = useState(Date.now());
   const qs = period.period === "custom" ? `period=custom&from=${period.from}&to=${period.to}` : `period=${period.period}`;
   const periodLabel = period.period === "custom"
@@ -505,6 +604,16 @@ export default function Agents() {
   // Listening has its controls on this page only — leaving the page leaves the agent.
   useEffect(() => () => { endMonitor(); }, []);
 
+  async function cancelLogout(r: Row) {
+    try {
+      await api(`/agents-admin/agents/${r.user_id}/logout/cancel`, { method: "POST" });
+      setNote(`${r.name} won't be logged out.`);
+      load();
+    } catch (e) {
+      setErr(reason(e));
+    }
+  }
+
   const rows = useMemo(() => {
     const term = q.trim().toLowerCase();
     return (list?.agents || [])
@@ -531,6 +640,11 @@ export default function Agents() {
 
       <ListenBar />
       {err && <div role="alert" className="rounded-lg border border-danger/30 bg-danger/10 px-3 py-2 text-xs font-semibold text-danger">{err}</div>}
+      {note && (
+        <div className="flex items-center justify-between rounded-lg border border-success/30 bg-success/10 px-3 py-2 text-xs font-semibold text-success">
+          {note}<button className="text-ink-faint hover:text-ink" onClick={() => setNote("")}>✕</button>
+        </div>
+      )}
 
       <section className="glass rounded-2xl p-4">
         <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
@@ -548,11 +662,12 @@ export default function Agents() {
         {!list ? <p className="py-8 text-center text-sm text-ink-muted">{err ? "" : "Loading…"}</p>
           : !rows.length ? <p className="py-8 text-center text-sm text-ink-muted">Nobody to show.</p> : (
           <div className="overflow-x-auto">
-            <table className="w-full min-w-[980px] text-left text-sm">
+            <table className="w-full min-w-[1100px] text-left text-sm">
               <thead>
                 <tr className="text-[0.7rem] font-bold uppercase tracking-wide text-ink-faint">
                   <th className="py-2 pr-3">Person</th>
                   <th className="py-2 pr-3">Right now</th>
+                  <th className="py-2 pr-3" title="Turn Leads or Dialer off for them, just for today or until you change it">Can use</th>
                   <th className="py-2 pr-3">Portal page</th>
                   <th className="py-2 pr-3 text-right">Calls</th>
                   <th className="py-2 pr-3 text-right" title="Real conversations: 30 seconds or longer, not a voicemail">Talked</th>
@@ -563,7 +678,7 @@ export default function Agents() {
                   <th className="py-2 pr-3 text-right">Appts</th>
                   <th className="py-2 pr-3 text-right">Breaks</th>
                   <th className="py-2 pr-3 text-right">Leads</th>
-                  <th className="py-2 text-right">Listen · Documents</th>
+                  <th className="py-2 text-right">Listen · Documents · Log out</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-hairline-soft">
@@ -573,7 +688,15 @@ export default function Agents() {
                       <div className="font-semibold text-ink">{r.name}</div>
                       <div className="text-xs text-ink-muted">{r.role_label}{r.legacy ? " (legacy)" : ""}</div>
                     </td>
-                    <td className="max-w-[16rem] py-2 pr-3"><StatusCell live={r.live} now={now} /></td>
+                    <td className="max-w-[16rem] py-2 pr-3">
+                      <StatusCell live={r.live} now={now} />
+                      {r.logout_pending_at && (
+                        <div className="mt-0.5 text-[0.7rem] font-semibold text-danger">Logging out after this call</div>
+                      )}
+                    </td>
+                    <td className="py-2 pr-3" onClick={(e) => e.stopPropagation()}>
+                      <WorkCell row={r} onChanged={load} onError={setErr} />
+                    </td>
                     <td className="max-w-[14rem] py-2 pr-3"><PresenceCell p={r.presence} now={now} /></td>
                     <td className="py-2 pr-3 text-right tabular-nums">{r.stats.calls}</td>
                     <td className="py-2 pr-3 text-right tabular-nums font-semibold">{r.stats.talked}</td>
@@ -591,6 +714,13 @@ export default function Agents() {
                         <ListenButton row={r} available={list.listen_available} />
                         <button className={btnGhost} title="Hiring documents: add and download"
                           onClick={() => setDocsFor({ id: r.user_id, name: r.name })}>📁 Documents</button>
+                        {r.logout_pending_at ? (
+                          <button className={btnGhost} title="They'll be logged out when their call is over: keep them signed in"
+                            onClick={() => cancelLogout(r)}>Cancel log out</button>
+                        ) : (
+                          <button className={`${btnGhost} text-danger`} title="Sign them out of the portal (on a call: once it's over)"
+                            onClick={() => setLogoutFor(r)}>Log out</button>
+                        )}
                       </div>
                     </td>
                   </tr>
@@ -607,6 +737,8 @@ export default function Agents() {
 
       <AgentDrawer userId={open} qs={qs} periodLabel={periodLabel} onClose={() => setOpen(null)} now={now} />
       <DocumentsDrawer who={docsFor} onClose={() => setDocsFor(null)} />
+      <LogoutDialog row={logoutFor} onClose={() => setLogoutFor(null)}
+        onDone={(m) => { setLogoutFor(null); setNote(m); load(); }} />
     </div>
   );
 }
