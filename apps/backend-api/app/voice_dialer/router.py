@@ -757,11 +757,11 @@ def dialer_inbox_thread(
     """One conversation — `key` is the phone number (a lead id still works)."""
     try:
         t = inbox.thread(db, tenant_id, key)
-    except Exception:
+    except Exception as exc:
         logger.exception("inbox thread %s", key)
-        t = None
+        raise HTTPException(status_code=500, detail=f"Could not open this conversation ({type(exc).__name__}: {exc})"[:300])
     if t is None:
-        raise HTTPException(status_code=404, detail="conversation not found")
+        raise HTTPException(status_code=404, detail="No texts or calls found for this number")
     return t
 
 

@@ -130,6 +130,9 @@ pages, `prefs-extras.js` / `services/error-boundary.js` (injected links), and
   (`text_campaigns.deleted_at`, migration 080) — texts kept for late replies + today's count.
 - **Stop** on a "Waiting to call" row (`POST /voice/dialer/waiting/{id}/stop`, `block` =
   + Do-Not-Call): lead closed NOT_INTERESTED, a ringing call hung up; refused once connected.
+- **Inbox ⓘ** (2026-12-10, migration 095 `sms_messages.our_number`): every text / call bubble shows which of OUR
+  numbers it went from / came to + carrier (`inbox.thread` `our_number` / `carrier`; calls = `from_number`,
+  SignalWire if it's one of its numbers; an older reply takes our last text's number).
 - Also on this page: live calls + **Listen / whisper**, Called list with
   recordings, Opted-out list, Inbox (all texts + calls per phone), Client owners
   and inbound-call rules (owner first, hold queue, callback), dialing rules.

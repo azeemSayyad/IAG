@@ -172,6 +172,23 @@ def _phone_for(db: Session, tenant_id, key: str) -> str | None:
     return lead.phone_number if lead else None
 
 
+_TEXT_CARRIERS = {"telnyx": "Telnyx", "engage": "Engage Cloud", "vonage": "Vonage"}
+
+
+def _signalwire_numbers() -> set[str]:
+    from app.voice_dialer import signalwire
+
+    try:
+        return set(signalwire.numbers()) if signalwire.configured() else set()
+    except Exception:
+        return set()
+
+
+def _call_carrier(c: VoiceCallAttempt, sw_numbers: set[str]) -> str:
+    """Calls before 2026-12-10 were Telnyx; since then SignalWire (its numbers)."""
+    return "SignalWire" if c.from_number and c.from_number in sw_numbers else "Telnyx"
+
+
 def thread(db: Session, tenant_id, key) -> dict | None:
     from app.voice_dialer.campaigns import texts_for_phone
     from app.voice_dialer.service import find_lead, lead_state
@@ -196,6 +213,7 @@ def thread(db: Session, tenant_id, key) -> dict | None:
     if lead is None and not msgs and not calls and not campaign:
         return None
     names = _user_names(db, [c.agent_user_id for c in calls] + [m.agent_id for m in msgs])
+    sw_numbers = _signalwire_numbers()
     stored = {c.recording_id for c in calls if c.recording_id}
     items = [
         {
@@ -208,6 +226,8 @@ def thread(db: Session, tenant_id, key) -> dict | None:
             "consent": {"OPT_OUT": "opted_out", "OPT_IN": "opted_in"}.get(m.status),
             "sent_by": names.get(m.agent_id) if m.direction == "OUTBOUND" else None,
             "delivery": m.status if m.direction == "OUTBOUND" else None,
+            "our_number": m.our_number,
+            "carrier": _TEXT_CARRIERS.get(str(m.provider or "").lower(), m.provider),
         }
         for m in msgs
     ] + [
@@ -221,14 +241,27 @@ def thread(db: Session, tenant_id, key) -> dict | None:
             "agent_name": names.get(c.agent_user_id),
             "duration_seconds": c.duration_seconds if c.connected_at else None,
             "has_recording": c.recording_id in stored,
+            "our_number": c.from_number,
+            "carrier": _call_carrier(c, sw_numbers),
         }
         for c in calls
     ] + [
         {"kind": "text", "at": t["at"], "direction": "OUTBOUND", "body": t["body"], "consent": None,
-         "campaign": t["campaign"], "delivery": t["status"]}
+         "campaign": t["campaign"], "delivery": t["status"], "our_number": t.get("from_number"),
+         "carrier": t.get("carrier")}
         for t in campaign
     ]
     items.sort(key=lambda i: i["at"] or "")
+    # A reply goes to the number that texted them: an older reply without its
+    # own record (before migration 095) takes our last text's number.
+    last_ours = None
+    for i in items:
+        if i["kind"] != "text":
+            continue
+        if i["direction"] == "OUTBOUND":
+            last_ours = i.get("our_number") or last_ours
+        elif not i.get("our_number") and last_ours:
+            i["our_number"] = last_ours
     from app.sms_queue.services import queue_service as qs
 
     name = lead.customer_name if lead and lead.customer_name and not lead.customer_name.startswith("Unknown") else None
@@ -309,6 +342,7 @@ def send_text(db: Session, tenant_id, user, key: str, text: str) -> dict:
         tenant_id=tenant_id, sms_lead_id=lead.id if lead else None, phone_number=phone, direction="OUTBOUND",
         body=body, sender_type="AGENT", agent_id=getattr(user, "id", None),
         status="DELIVERED" if res.simulated else "SENT", provider=res.provider, provider_message_id=res.message_id,
+        our_number=frm,
     )
     db.add(m)
     if lead is not None and not lead.dial_from:

@@ -381,7 +381,7 @@ def on_inbound_sms(
         return {"ok": True, "result": "duplicate"}, []
     phone = replies.normalize_phone(from_raw)
     if not phone:
-        return _inbound_sms_international(db, tenant_id, from_raw, text, message_id, provider)
+        return _inbound_sms_international(db, tenant_id, from_raw, text, message_id, provider, to_raw)
 
     kind = replies.classify(text)
 
@@ -420,7 +420,7 @@ def on_inbound_sms(
     msg = SmsMessage(
         tenant_id=tenant_id, sms_lead_id=lead.id, phone_number=phone, direction="INBOUND",
         body=text or "", sender_type="CUSTOMER", status="RECEIVED", provider=provider,
-        provider_message_id=message_id,
+        provider_message_id=message_id, our_number=replies.normalize_phone(to_raw),
     )
     db.add(msg)
     try:
@@ -581,7 +581,8 @@ def _opt_back_in(db: Session, tenant_id, phone: str, msg: SmsMessage, text: str 
 
 
 def _inbound_sms_international(db: Session, tenant_id, from_raw: str, text: str | None,
-                               message_id: str | None, provider: str = telnyx.SLUG) -> tuple[dict, list[dict]]:
+                               message_id: str | None, provider: str = telnyx.SLUG,
+                               to_raw: str | None = None) -> tuple[dict, list[dict]]:
     """A text from a NON-US number: saved and shown in the Auto Dialer Inbox,
     never dialed (the dialer, its calling hours and Do-Not-Call are US-only).
     Matched by the EXACT number — last-10-digit matching could collide with a
@@ -608,7 +609,7 @@ def _inbound_sms_international(db: Session, tenant_id, from_raw: str, text: str 
     db.add(SmsMessage(
         tenant_id=tenant_id, sms_lead_id=lead.id, phone_number=phone, direction="INBOUND",
         body=text or "", sender_type="CUSTOMER", status="RECEIVED", provider=provider,
-        provider_message_id=message_id,
+        provider_message_id=message_id, our_number=replies.normalize_phone(to_raw),
     ))
     lead.last_message = text
     lead.message_count = (lead.message_count or 0) + 1

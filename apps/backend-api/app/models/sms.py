@@ -197,6 +197,7 @@ class SmsMessage(Base):
     status = Column(String(20), nullable=False, default="PENDING")
     provider = Column(String(50), nullable=True)
     provider_message_id = Column(String(255), nullable=True, index=True)
+    our_number = Column(String(32), nullable=True)   # our number it went from / came to (migration 095)
     error_code = Column(String(50), nullable=True)
     error_message = Column(Text, nullable=True)
     delivered_at = Column(DateTime(timezone=True), nullable=True)

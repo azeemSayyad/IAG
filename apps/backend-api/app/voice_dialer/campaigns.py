@@ -799,4 +799,6 @@ def texts_for_phone(db: Session, tenant_id, phone: str) -> list[dict]:
         .all()
     )
     return [{"at": r.sent_at.isoformat(), "body": r.body, "campaign": name, "status": r.status,
-             "from_number": r.from_number} for r, name in rows]
+             "from_number": r.from_number,
+             "carrier": "Engage Cloud" if str(r.provider_message_id or "").startswith("ec-") else "Telnyx"}
+            for r, name in rows]

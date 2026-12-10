@@ -356,8 +356,33 @@ type Convo = {
 };
 type ConvoPage = { items: Convo[]; has_more: boolean; total: number | null };
 type ThreadItem =
-  | { kind: "text"; at: string | null; direction: string; body: string; consent?: "opted_out" | "opted_in" | null; campaign?: string; sent_by?: string | null; delivery?: string | null }
-  | { kind: "call"; at: string | null; attempt_id: string; status: string; disposition: string | null; direction: string; agent_name: string | null; duration_seconds: number | null; has_recording: boolean };
+  | { kind: "text"; at: string | null; direction: string; body: string; consent?: "opted_out" | "opted_in" | null; campaign?: string; sent_by?: string | null; delivery?: string | null; our_number?: string | null; carrier?: string | null }
+  | { kind: "call"; at: string | null; attempt_id: string; status: string; disposition: string | null; direction: string; agent_name: string | null; duration_seconds: number | null; has_recording: boolean; our_number?: string | null; carrier?: string | null };
+
+/** ⓘ on a text / call: which of our numbers it went from (or came to), and the carrier. */
+function RouteInfo({ it, light }: { it: ThreadItem; light?: boolean }) {
+  const [open, setOpen] = useState(false);
+  const inbound = it.kind === "text" ? it.direction !== "OUTBOUND" : it.direction === "inbound";
+  const label = it.kind === "text"
+    ? (inbound ? "Texted our number" : "Sent from our number")
+    : (inbound ? "They called our number" : "Called from our number");
+  const text = it.our_number
+    ? `${label} ${formatPhone(it.our_number)}${it.carrier ? ` · ${it.carrier}` : ""}`
+    : `Our number wasn't recorded for this ${it.kind}${it.carrier ? ` · ${it.carrier}` : ""}`;
+  return (
+    <span className="relative inline-flex">
+      <button type="button" onClick={() => setOpen((v) => !v)} title={text} aria-label="Number details"
+        className={`ml-1 inline-flex h-3.5 w-3.5 items-center justify-center rounded-full border text-[9px] font-bold leading-none ${light ? "border-white/60 text-white/80 hover:bg-white/15" : "border-ink-faint/60 text-ink-faint hover:bg-black/5"}`}>
+        i
+      </button>
+      {open && (
+        <span className="absolute bottom-full right-0 z-20 mb-1 whitespace-nowrap rounded-lg bg-ink px-2 py-1 text-[11px] font-medium text-white shadow-lg">
+          {text}
+        </span>
+      )}
+    </span>
+  );
+}
 type Thread = { lead_id: string | null; customer_name: string | null; phone_number: string; state: string | null; stage: string; disposition: string | null; opted_out: boolean; items: ThreadItem[] };
 
 // ---- Opted out: the Do-Not-Call list ---------------------------------------
@@ -715,6 +740,7 @@ function InboxPanel() {
   const [more, setMore] = useState(false);
   const [sel, setSel] = useState<string | null>(null); // phone number
   const [thread, setThread] = useState<Thread | null>(null);
+  const [threadErr, setThreadErr] = useState("");
   const [q, setQ] = useState("");
   const [draft, setDraft] = useState("");
   const [sending, setSending] = useState(false);
@@ -754,8 +780,10 @@ function InboxPanel() {
     if (!sel) return setThread(null);
     try {
       setThread(await api<Thread>(`/voice/dialer/inbox/${encodeURIComponent(sel)}`));
-    } catch {
+      setThreadErr("");
+    } catch (e) {
       setThread(null);
+      setThreadErr(e instanceof Error ? e.message : String(e));
     }
   }, [sel]);
 
@@ -843,7 +871,9 @@ function InboxPanel() {
         {/* thread */}
         <div className="flex min-h-0 flex-col">
           {!thread ? (
-            <div className="m-auto text-sm text-ink-faint">Pick a conversation</div>
+            <div className="m-auto max-w-md px-4 text-center text-sm text-ink-faint">
+              {sel && threadErr ? <span className="text-danger">{threadErr}</span> : "Pick a conversation"}
+            </div>
           ) : (
             <>
               <div className="flex flex-wrap items-center gap-2 border-b border-hairline-soft px-4 py-3">
@@ -863,6 +893,7 @@ function InboxPanel() {
                         <div className={`mt-0.5 text-[10px] ${it.direction === "OUTBOUND" ? "text-white/70" : "text-ink-faint"}`}>
                           {it.campaign ? `💬 ${it.campaign} · ` : it.sent_by ? `${it.sent_by} · ` : ""}{when(it.at)}
                           {it.direction === "OUTBOUND" && it.delivery && (it.delivery === "FAILED" ? " · ⚠ not delivered" : it.delivery === "DELIVERED" ? " · ✓✓" : " · ✓")}
+                          <RouteInfo it={it} light={it.direction === "OUTBOUND"} />
                         </div>
                         {it.consent && (
                           <div className={`mt-1 inline-block rounded-full px-2 py-0.5 text-[10px] font-bold ${it.consent === "opted_in" ? "bg-success/15 text-success" : "bg-danger/10 text-danger"}`}>
@@ -878,6 +909,7 @@ function InboxPanel() {
                       {it.agent_name && <span>with {it.agent_name}</span>}
                       {it.duration_seconds != null && <span className="tabular-nums">{mmss(it.duration_seconds)}</span>}
                       {it.has_recording && <RecordingPlayer attemptId={it.attempt_id} status="stored" />}
+                      <RouteInfo it={it} />
                     </div>
                   ),
                 )}
