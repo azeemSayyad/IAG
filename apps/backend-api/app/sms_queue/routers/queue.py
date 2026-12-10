@@ -6,6 +6,7 @@ this layer flushes the socket events via the realtime emit_to_* helpers.
 
 from fastapi import APIRouter, Body, Depends, Query
 from sqlalchemy.orm import Session
+from starlette.concurrency import run_in_threadpool
 
 from app.core.config import settings
 from app.core.database import get_db
@@ -67,7 +68,7 @@ async def join(
     # Admins never work the queue — they can't join (and so never get offered leads).
     if (user.role or "").lower() in queue_service.ADMIN_ROLES:
         return {"status": "OFFLINE", "blocked": "admin"}
-    data, events = queue_service.join(db, tenant_id, str(user.id))
+    data, events = await run_in_threadpool(lambda: queue_service.join(db, tenant_id, str(user.id)))
     await _flush(events)
     if data.get("blocked"):
         return data
@@ -90,7 +91,7 @@ async def leave(
     tenant_id: str = Depends(get_tenant_id),
     user: User = Depends(get_current_active_user),
 ):
-    data, events = queue_service.leave(db, tenant_id, str(user.id))
+    data, events = await run_in_threadpool(lambda: queue_service.leave(db, tenant_id, str(user.id)))
     await _flush(events)
     # Leaving closes the agent's auto-dialer headset line too.
     try:
@@ -124,7 +125,7 @@ async def set_break(
     tenant_id: str = Depends(get_tenant_id),
     user: User = Depends(get_current_active_user),
 ):
-    data, events = queue_service.set_break(db, tenant_id, str(user.id), on_break)
+    data, events = await run_in_threadpool(lambda: queue_service.set_break(db, tenant_id, str(user.id), on_break))
     await _flush(events)
     await _dialer(tenant_id)
     return data
@@ -137,7 +138,7 @@ async def break_start(
     tenant_id: str = Depends(get_tenant_id),
     user: User = Depends(get_current_active_user),
 ):
-    data, events = queue_service.start_break(db, tenant_id, str(user.id), reason)
+    data, events = await run_in_threadpool(lambda: queue_service.start_break(db, tenant_id, str(user.id), reason))
     await _flush(events)
     return data
 
@@ -148,7 +149,7 @@ async def break_end(
     tenant_id: str = Depends(get_tenant_id),
     user: User = Depends(get_current_active_user),
 ):
-    data, events = queue_service.end_break(db, tenant_id, str(user.id))
+    data, events = await run_in_threadpool(lambda: queue_service.end_break(db, tenant_id, str(user.id)))
     await _flush(events)
     await _dialer(tenant_id)
     return data
@@ -163,7 +164,7 @@ async def accept(
     tenant_id: str = Depends(get_tenant_id),
     user: User = Depends(get_current_active_user),
 ):
-    data, events = queue_service.accept(db, tenant_id, str(user.id), lead_id)
+    data, events = await run_in_threadpool(lambda: queue_service.accept(db, tenant_id, str(user.id), lead_id))
     await _flush(events)
     return data
 
@@ -175,7 +176,7 @@ async def pass_lead(
     tenant_id: str = Depends(get_tenant_id),
     user: User = Depends(get_current_active_user),
 ):
-    data, events = queue_service.pass_lead(db, tenant_id, str(user.id), lead_id)
+    data, events = await run_in_threadpool(lambda: queue_service.pass_lead(db, tenant_id, str(user.id), lead_id))
     await _flush(events)
     return data
 
@@ -188,7 +189,7 @@ async def send_message(
     tenant_id: str = Depends(get_tenant_id),
     user: User = Depends(get_current_active_user),
 ):
-    data, events = queue_service.send_message(db, tenant_id, str(user.id), lead_id, body)
+    data, events = await run_in_threadpool(lambda: queue_service.send_message(db, tenant_id, str(user.id), lead_id, body))
     await _flush(events)
     return data
 
@@ -203,9 +204,11 @@ async def disposition(
     tenant_id: str = Depends(get_tenant_id),
     user: User = Depends(get_current_active_user),
 ):
-    data, events = queue_service.disposition(
+    # In the threadpool: saving a result hangs up the call with the carrier (network
+    # round trips) — never on the event loop (CLAUDE.md: that once froze the whole app).
+    data, events = await run_in_threadpool(lambda: queue_service.disposition(
         db, tenant_id, str(user.id), lead_id, disposition, callback_time, appointment_time
-    )
+    ))
     await _flush(events)
     await _dialer(tenant_id)
     return data
@@ -286,6 +289,6 @@ async def simulate_inbound(
     """DEV-only: simulate a customer reply. Disabled outside development."""
     if settings.APP_ENV not in ("development", "dev", "local"):
         return {"ok": False, "reason": "disabled"}
-    data, events = queue_service.simulate_inbound(db, tenant_id, lead_id, body)
+    data, events = await run_in_threadpool(lambda: queue_service.simulate_inbound(db, tenant_id, lead_id, body))
     await _flush(events)
     return data

@@ -370,6 +370,9 @@ export default function AgentLine() {
         body: JSON.stringify({ disposition: "VOICEMAIL" }),
       });
       await refresh();
+    } catch {
+      agentHungUp.current = null;
+      setDropped("Voicemail was not saved. Please try again.");
     } finally {
       setBusy(false);
     }

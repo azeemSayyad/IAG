@@ -198,6 +198,7 @@ export default function SmsQueue() {
   // An admin logged me out (Auto Dialer page) — who, and their optional message.
   // Why the server refused Leads / Dialer (an admin's "Can use" setting) — never silent.
   const [modeErr, setModeErr] = useState("");
+  const [dispoErr, setDispoErr] = useState("");   // saving a result failed: say so, never sit silent
   const [loggedOut, setLoggedOut] = useState<{ by: string; message: string | null } | null>(null);
   const [apptLocal, setApptLocal] = useState("");
   const [, setTick] = useState(0); // 1s ticker for the break timer
@@ -382,16 +383,27 @@ export default function SmsQueue() {
   };
   // Accept/Pass for an offered lead now live in the global LeadOfferOverlay
   // (blocking modal), so the queue page only handles the active chat.
-  const disposition = (id: string, value: string, appointmentTime?: string) =>
-    act(() =>
-      api(`/sms/queue/disposition/${id}`, {
-        method: "POST",
-        body: JSON.stringify({
-          disposition: value,
-          ...(appointmentTime ? { appointment_time: appointmentTime } : {}),
-        }),
-      }),
-    );
+  const disposition = (id: string, value: string, appointmentTime?: string) => {
+    setDispoErr("");
+    return act(async () => {
+      try {
+        const r = await api<{ ok?: boolean; reason?: string }>(`/sms/queue/disposition/${id}`, {
+          method: "POST",
+          body: JSON.stringify({
+            disposition: value,
+            ...(appointmentTime ? { appointment_time: appointmentTime } : {}),
+          }),
+        });
+        if (r && r.ok === false) {
+          setDispoErr(r.reason === "lead_not_found"
+            ? "This lead no longer exists. Refresh the page."
+            : "The result was not saved. Please try again.");
+        }
+      } catch (e) {
+        setDispoErr("The result was not saved (" + String((e as Error)?.message || e).slice(0, 80) + "). Please try again.");
+      }
+    });
+  };
 
   // "Appointment Set" first asks for a date/time, then dispositions + books a
   // real appointment (which the portal then reminds on at 24h/1h/15m).
@@ -927,6 +939,9 @@ export default function SmsQueue() {
 
           <div className="glass rounded-2xl p-4">
             <h3 className="mb-3 text-sm font-semibold text-ink">Disposition</h3>
+            {dispoErr && (
+              <div className="mb-3 rounded-lg bg-danger/10 px-3 py-2 text-sm font-semibold text-danger">{dispoErr}</div>
+            )}
             <div className="space-y-2">
               {/* Auto-dialed call: detection can let a voicemail through —
                   marking it puts the lead back on the dial list. */}
