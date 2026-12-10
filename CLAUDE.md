@@ -285,6 +285,9 @@ Click = drawer with their calls (recordings) and breaks.
   "today", NULL = until changed): Join refused for Dialer-only, `/voice/dialer/ready` 403 for Leads-only, the
   pool never offers Dialer-only agents, an idle agent in a turned-off system is taken offline; Lead Manager shows
   only the allowed card(s) (`/sms/queue/status` `work_allowed`). Tests in `test_inbound_calls.py`.
+  A refused switch shows the reason in Lead Manager (never silent). Old tabs: `lib/freshBuild.ts` compares
+  `/sms/index.html`'s script with the running one every minute and reloads only when no line / call / listen-in
+  is open and nobody is typing; else a "Reload" bar.
 - **Hiring documents** (Stan, 2026-12-07, migration 090 `agent_documents`): "📁 Documents" next to each
   person → drawer (`DocumentsDrawer`): upload any files (≤ 25 MB each, ≤ 20 at once; S3 when configured,
   else inline), open / download (`/agents-admin/documents/{id}/file?token=…&download=1`, super_admin +

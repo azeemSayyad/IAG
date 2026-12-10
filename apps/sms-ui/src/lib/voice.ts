@@ -647,6 +647,11 @@ function setMon(patch: Partial<MonitorState>) {
   vListeners.forEach((l) => l(vState));
 }
 
+/** Listening in (or connecting) right now — a page reload would cut it. */
+export function monitorActive(): boolean {
+  return !!vState.monitor || !!vState.starting;
+}
+
 export function onMonitor(cb: (s: MonitorState) => void): () => void {
   vListeners.push(cb);
   cb(vState);

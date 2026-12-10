@@ -196,6 +196,8 @@ export default function SmsQueue() {
   const [stats, setStats] = useState<Stats | null>(null);
   const [apptOpen, setApptOpen] = useState(false);
   // An admin logged me out (Auto Dialer page) — who, and their optional message.
+  // Why the server refused Leads / Dialer (an admin's "Can use" setting) — never silent.
+  const [modeErr, setModeErr] = useState("");
   const [loggedOut, setLoggedOut] = useState<{ by: string; message: string | null } | null>(null);
   const [apptLocal, setApptLocal] = useState("");
   const [, setTick] = useState(0); // 1s ticker for the break timer
@@ -320,7 +322,10 @@ export default function SmsQueue() {
 
   const join = () => {
     unlockSound(); // user gesture — enables audio for this session
-    return act(() => api("/sms/queue/join", { method: "POST" }));
+    return act(async () => {
+      const r = await api<{ blocked?: string }>("/sms/queue/join", { method: "POST" });
+      setModeErr(r?.blocked === "not_allowed" ? "Your manager set you to Dialer only, so Leads are off for you." : "");
+    });
   };
 
   // Auto-join ONCE when an agent lands here right after logging a sale: add-deal.html
@@ -472,10 +477,23 @@ export default function SmsQueue() {
     try {
       const d = await api<DialerState>("/voice/dialer/ready", { method: "POST", body: JSON.stringify({ on }) });
       setDialer(d);
+      setModeErr("");
       window.dispatchEvent(new Event("voice:ready"));
       await refresh(); // switching on from Offline puts them online; a returned offer disappears
-    } catch {
-      /* transient */
+    } catch (e) {
+      // 403 = an admin turned the Dialer off for this agent: say so, and show what they may use.
+      const text = e instanceof Error ? e.message : "";
+      if (text.startsWith("403")) {
+        let why = "Your manager turned the Dialer off for you.";
+        try {
+          const d = JSON.parse(text.slice(text.indexOf("{"))).detail;
+          if (typeof d === "string" && d) why = `${d}.`;
+        } catch { /* keep the default */ }
+        setModeErr(`${why} Ask your manager if you should be on the Dialer.`);
+        await refresh();
+      } else {
+        setModeErr("Couldn't switch the Dialer right now. Try again in a moment.");
+      }
     } finally {
       setReadyBusy(false);
     }
@@ -578,6 +596,12 @@ export default function SmsQueue() {
             : dialerUsable
               ? `Waiting for a live call · ${CAMPAIGN_LABEL[campaign]}…`
               : allows.sms ? `${dialerOffReason} Switch to Leads to work the pool.` : dialerOffReason}
+        </div>
+      )}
+      {modeErr && (
+        <div role="alert" className="flex items-center justify-between gap-3 rounded-xl border border-danger/30 bg-danger/10 px-4 py-2 text-sm font-semibold text-danger">
+          {modeErr}
+          <button onClick={() => setModeErr("")} className="text-ink-faint hover:text-ink" aria-label="Dismiss">✕</button>
         </div>
       )}
       {/* Control bar — turns amber while on break (matches the reference design) */}

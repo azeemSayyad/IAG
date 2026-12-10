@@ -5,6 +5,7 @@ import App from "./App";
 import "./index.css";
 import "./portal-shell.css";
 import { ensureAuth } from "./lib/auth";
+import { watchForNewBuild } from "./lib/freshBuild";
 import { installThemeBridge } from "./lib/theme";
 import { loadI18nDict, translatePage } from "./lib/i18n";
 import I18N_DICT from "./i18n-dict";
@@ -20,6 +21,9 @@ try {
 
 // Reuse the portal's existing login. If no token, bounce to /login.html.
 ensureAuth();
+
+// A tab opened before an update reloads itself at a safe moment (never mid-call).
+watchForNewBuild();
 
 ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>
