@@ -9,6 +9,8 @@ agent headset lines) goes through this module: `carrier.create_call(...)`,
 The switch is voice_dialer_settings.calling_provider (migration 093, Settings →
 Calling; default "signalwire"). Telnyx deactivated our account, so switching
 back to it is refused (TELNYX_DISABLED) — the code is kept for when it returns.
+Our SignalWire numbers' incoming calls are kept pointed at the portal by the
+dialer tick (signalwire.keep_numbers_pointed, production only).
 CALLING_PROVIDER in the environment overrides the switch (tests pin "telnyx").
 
 A call placed by one carrier keeps getting its webhooks at that carrier's path

@@ -15,7 +15,7 @@ import { endMonitor, nudgeMonitor } from "../lib/voice";
    Agents never come here: they take these calls inside Lead Manager. This page
    is for whoever runs the floor: is it on, who is on the line, who is waiting
    to be called and why, how today went, and the dialing rules. In dev without
-   Telnyx keys it also carries the simulator. Data: GET /voice/dialer/overview
+   carrier keys it also carries the simulator. Data: GET /voice/dialer/overview
    (polled every 4 s + nudged by voice:/sms: socket events). */
 
 type Settings = {
@@ -83,6 +83,8 @@ type Overview = {
   available: boolean;
   configured: boolean;
   simulate: boolean;
+  provider?: string;
+  provider_label?: string;
   sim_mode: "human" | "machine" | "no_answer" | "busy" | "manual" | null;
   sim_ignore_hours: boolean | null;
   fleet_size: number;
@@ -1184,11 +1186,12 @@ export default function AutoDialer() {
     { label: "Failed", n: t.failed, help: "The call could not be placed" },
   ];
   const maxOutcome = Math.max(1, ...outcomes.map((o) => o.n));
+  const carrier = ov.provider_label || "SignalWire";
   const mode = ov.configured
-    ? { label: "Telnyx connected", tone: "bg-success/12 text-success" }
+    ? { label: `${carrier} connected`, tone: "bg-success/12 text-success" }
     : ov.simulate
-      ? { label: "Simulator · no Telnyx keys", tone: "bg-pending/12 text-pending" }
-      : { label: "Telnyx not configured", tone: "bg-danger/10 text-danger" };
+      ? { label: `Simulator · no ${carrier} keys`, tone: "bg-pending/12 text-pending" }
+      : { label: `${carrier} not configured`, tone: "bg-danger/10 text-danger" };
 
   return (
     <div className="space-y-5">

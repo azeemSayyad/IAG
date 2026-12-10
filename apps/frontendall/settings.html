@@ -1549,7 +1549,7 @@ html[data-mode="dark"] .um-tag.mut{background:rgba(255,255,255,.08);color:#C9CFD
           <div class="list" id="clProviders"><div class="field-help">Loading&hellip;</div></div>
           <div class="field-help" style="margin-top:14px;padding:12px 14px;border:1px solid var(--border-soft);border-radius:11px;background:var(--n98)">
             <strong style="color:var(--text-strong)">Caller ID:</strong> calls go out from the calling company&rsquo;s own numbers, so a client may see a different number than the one that texted them.
-            Choosing SignalWire also sends calls to its numbers into the portal.
+            Calls to these numbers always come into the portal.
           </div>
           <div class="field-help" id="clWho" style="margin-top:8px"></div>
         </div>
@@ -4263,8 +4263,7 @@ html[data-mode="dark"] .um-tag.mut{background:rgba(255,255,255,.08);color:#C9CFD
       if(p.simulating) meta.push('<span>Test mode (simulator, nothing real is dialed)</span>');
       if(p.disabled) meta.push('<span>'+esc(p.disabled)+'</span>');
       var extra = on && (d.numbers||[]).length ? '<div class="lr-meta" style="margin-top:2px">'+d.numbers.map(fmtNum).join(' &middot; ')+'</div>' : '';
-      var btn = on ? (p.key==='signalwire' && p.configured ? '<button class="btn" type="button" data-setup="1" title="Sends calls to our SignalWire numbers into the portal (do this once after deploying or buying numbers)">Send incoming calls to the portal</button>' : '')
-        : p.disabled ? '' : '<button class="btn primary" type="button" data-use="'+esc(p.key)+'">Use for calls</button>';
+      var btn = on || p.disabled ? '' : '<button class="btn primary" type="button" data-use="'+esc(p.key)+'">Use for calls</button>';
       return '<div class="list-row'+(on?' lr-row-current':'')+'">'
         +'<div class="lr-l"><div class="lr-title">'+esc(p.label)+' '+pill+'</div><div class="lr-meta">'+meta.join('<span>&bull;</span>')+'</div>'+extra+'</div>'
         +'<div class="lr-r">'+btn+'</div></div>';
@@ -4281,16 +4280,6 @@ html[data-mode="dark"] .um-tag.mut{background:rgba(255,255,255,.08);color:#C9CFD
   }
 
   box.addEventListener('click', function(ev){
-    var st = ev.target.closest('[data-setup]');
-    if(st && !busy){
-      busy=true; st.disabled=true;
-      API.post('/voice/calling/setup-numbers', {}).then(function(r){
-        var ok=(r.configured||[]).length, bad=(r.failed||[]).length;
-        note(bad ? ok+' numbers set, '+bad+' failed' : 'Incoming calls on '+ok+' numbers now reach the portal', bad?'danger':undefined);
-      }).catch(function(e){ note('Not done: '+((e&&e.message)||'error'),'danger'); })
-        .then(function(){ busy=false; st.disabled=false; });
-      return;
-    }
     var b = ev.target.closest('[data-use]');
     if(!b || busy || b.disabled) return;
     var id=b.getAttribute('data-use'), label = id==='signalwire' ? 'SignalWire' : 'Telnyx';

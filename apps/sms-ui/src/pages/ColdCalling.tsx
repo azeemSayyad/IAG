@@ -650,7 +650,7 @@ function NumbersPanel({ numbers, reload }: { numbers: NumberRow[]; reload: () =>
                     </td>
                     <td className="whitespace-nowrap px-3 py-2">
                       {n.rested_until ? <span className="text-ink-muted">Resting till {when(n.rested_until)}</span>
-                        : n.possibly_flagged ? <span className="font-semibold text-danger" title="People stopped picking up — check it at freecallerregistry.com / Telnyx, and rest it">Maybe flagged</span>
+                        : n.possibly_flagged ? <span className="font-semibold text-danger" title="People stopped picking up — check it at freecallerregistry.com / SignalWire, and rest it">Maybe flagged</span>
                         : full ? <span className="text-pending">Limit reached</span>
                         : n.warming_up ? <span className="text-accent" title={`New number: its daily limit grows over 2 weeks (day ${n.days_active + 1})`}>Warming up</span>
                         : <span className="text-success">OK</span>}

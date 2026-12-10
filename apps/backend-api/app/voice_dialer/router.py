@@ -597,28 +597,7 @@ async def calling_provider_set(
     if before != data["provider"]:
         _audit(tenant_id, user, "calling_provider_changed", {"from": before, "to": data["provider"]}, "tenant")
         logger.warning("calling provider changed %s -> %s by %s", before, data["provider"], user.id)
-    if data["provider"] == signalwire.SLUG and signalwire.configured():
-        data["numbers_setup"] = await _run(_signalwire_numbers_setup)
     return data
-
-
-def _signalwire_numbers_setup() -> dict:
-    """Point our SignalWire numbers' incoming calls at /voice/signalwire/answer."""
-    from app.voice_dialer.service import _url
-
-    try:
-        return signalwire.configure_numbers(_url("answer"), _url("event"))
-    except Exception as exc:
-        logger.warning("signalwire number setup failed: %s", exc)
-        return {"configured": [], "failed": [{"error": str(exc)[:200]}]}
-
-
-@router.post("/voice/calling/setup-numbers")
-async def calling_setup_numbers(_user: User = Depends(require_role("super_admin"))):
-    """Re-point every SignalWire number's incoming calls at us (after buying numbers)."""
-    if not signalwire.configured():
-        raise HTTPException(status_code=409, detail="SignalWire is not set up")
-    return await _run(_signalwire_numbers_setup)
 
 
 # ---- Opted out (Do-Not-Call list) ----

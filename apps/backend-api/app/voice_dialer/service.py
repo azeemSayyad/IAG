@@ -822,7 +822,7 @@ def _unique(raws) -> list[str]:
 
 
 def telnyx_numbers() -> list[str]:
-    """Our Telnyx numbers (TELNYX_FROM_NUMBERS) — Telnyx texting and Telnyx calls."""
+    """Our Telnyx numbers (TELNYX_FROM_NUMBERS) — Telnyx texting (and Telnyx calls when switched on)."""
     return _unique((settings.TELNYX_FROM_NUMBERS or "").split(","))
 
 
@@ -885,6 +885,10 @@ def _tick_unlock(tenant_id) -> None:
 
 def tick(db: Session, tenant_id) -> list[dict]:
     """Housekeeping + start as many calls as pacing allows. Safe to call often."""
+    if carrier.active_name() == carrier.SIGNALWIRE:
+        from app.voice_dialer import signalwire
+
+        signalwire.keep_numbers_pointed(_url("answer"), _url("event"))
     if not _tick_lock(tenant_id):
         return []
     try:
@@ -996,7 +1000,7 @@ def _tick(db: Session, tenant_id) -> list[dict]:
             continue
         from_ = _caller_id(db, tenant_id, lead)
         if not from_:
-            logger.warning("voice dialer: no caller ID (set TELNYX_FROM_NUMBERS)")
+            logger.warning("voice dialer: no caller ID (no caller ID numbers on the calling carrier)")
             break
         # The lock: only one claimer can move READY_TO_CALL -> DIALING.
         claimed = (
@@ -2230,6 +2234,8 @@ def agent_state(db: Session, tenant_id, user_id: str) -> dict:
         "available": carrier.available(),
         "configured": carrier.configured(),
         "simulate": carrier.simulating(),
+        "provider": carrier.active_name(),
+        "provider_label": carrier.LABELS[carrier.active_name()],
         "agent": {
             "status": agent.status if agent else "OFFLINE",
             "ready": bool(agent and agent.voice_ready),
@@ -2330,6 +2336,8 @@ def overview(db: Session, tenant_id, period: str = "today", date_from: str | Non
         "available": carrier.available(),
         "configured": carrier.configured(),
         "simulate": carrier.simulating(),
+        "provider": carrier.active_name(),
+        "provider_label": carrier.LABELS[carrier.active_name()],
         "sim_mode": _sim_mode(tenant_id),
         "sim_ignore_hours": _sim_ignore_hours(tenant_id),
         "fleet_size": len(fleet_numbers()),

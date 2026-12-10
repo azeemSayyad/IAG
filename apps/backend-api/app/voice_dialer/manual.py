@@ -138,13 +138,13 @@ def start(db: Session, tenant_id, user, to_raw: str, from_raw: str | None) -> tu
     from app.voice_dialer import service
 
     if not carrier.available():
-        raise ManualCallError("Calling is not set up (Telnyx is not configured)", 503)
+        raise ManualCallError(f"Calling is not set up ({carrier.LABELS[carrier.active_name()]} is not configured)", 503)
     to = normalize(to_raw)
     if not to:
         raise ManualCallError("Enter a 10-digit US phone number")
     nums = caller_ids()
     if not nums:
-        raise ManualCallError("No caller ID numbers are set up (TELNYX_FROM_NUMBERS)", 503)
+        raise ManualCallError("No caller ID numbers are set up on the calling carrier", 503)
     frm = replies.normalize_phone(from_raw) if from_raw else nums[0]
     if frm not in nums:
         raise ManualCallError("That caller ID is not one of our numbers")

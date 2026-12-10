@@ -188,20 +188,36 @@ def numbers() -> list[str]:
         return [e164(r.get("number")) for r in _numbers[1] if r.get("number")]
 
 
-def configure_numbers(answer_url: str, event_url: str) -> dict:
-    """Point every voice number's calls at our answer URL (people calling us back)."""
-    done, failed = [], []
-    for r in _number_rows():
-        body = {"name": r.get("name") or r.get("number"), "call_handler": "laml_webhooks", "call_request_url": answer_url, "call_request_method": "POST",
-                "call_status_callback_url": event_url}
+_kept_at = 0.0
+KEEP_EVERY = 600
+
+
+def keep_numbers_pointed(answer_url: str, event_url: str) -> None:
+    """Always on (Stan, 2026-12-10): every voice number's incoming calls go to our
+    answer URL. Production only — a test machine must never take the live numbers.
+    At most every 10 min, in the background; only numbers pointed elsewhere change."""
+    global _kept_at
+    if not configured() or (settings.APP_ENV or "").lower() != "production":
+        return
+    if time.time() - _kept_at < KEEP_EVERY:
+        return
+    _kept_at = time.time()
+
+    def go():
         try:
-            _request("PUT", f"/api/relay/rest/phone_numbers/{r['id']}", json=body)
-            done.append(r.get("number"))
-        except SignalWireError as exc:
-            failed.append({"number": r.get("number"), "error": str(exc)[:200]})
-    global _numbers
-    _numbers = (0.0, [])
-    return {"configured": done, "failed": failed}
+            for r in _number_rows():
+                if (r.get("call_handler") == "laml_webhooks" and r.get("call_request_url") == answer_url
+                        and r.get("call_status_callback_url") == event_url):
+                    continue
+                _request("PUT", f"/api/relay/rest/phone_numbers/{r['id']}", json={
+                    "name": r.get("name") or r.get("number"), "call_handler": "laml_webhooks",
+                    "call_request_url": answer_url, "call_request_method": "POST",
+                    "call_status_callback_url": event_url})
+                logger.warning("signalwire: %s now sends its calls to the portal", r.get("number"))
+        except Exception as exc:
+            logger.warning("signalwire: keeping numbers pointed failed: %s", exc)
+
+    threading.Thread(target=go, daemon=True).start()
 
 
 # ---- Browsers (subscribers) ----------------------------------------------------------------

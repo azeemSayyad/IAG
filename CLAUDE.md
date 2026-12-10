@@ -198,9 +198,9 @@ Telnyx deactivated our account: **every call goes through SignalWire**; the Teln
 transfer / dial_browser / update_participant …` (forwarded to `signalwire.py` or `telnyx.py`, same
 functions). Never call `telnyx.*` / `signalwire.*` directly for calls. Switch =
 `voice_dialer_settings.calling_provider` (default `signalwire`), Settings → **Calling** (super_admin,
-`GET/POST /voice/calling/provider`; Telnyx shown but locked, `carrier.TELNYX_DISABLED`). Choosing
-SignalWire re-points its numbers' incoming calls at our answer URL (`POST /voice/calling/setup-numbers`
-does it again). Env `CALLING_PROVIDER` overrides (tests/conftest pins `telnyx` — the tests fake Telnyx).
+`GET/POST /voice/calling/provider`; Telnyx shown but locked, `carrier.TELNYX_DISABLED`). Its numbers'
+incoming calls are ALWAYS pointed at our answer URL (`signalwire.keep_numbers_pointed`, from the dialer
+tick, every 10 min, production only — a local run never touches the live numbers). Env `CALLING_PROVIDER` overrides (tests/conftest pins `telnyx` — the tests fake Telnyx).
 - Config `SIGNALWIRE_SPACE / _PROJECT_ID / _API_TOKEN / _SIGNING_KEY`, optional `_FROM_NUMBERS`
   (blank = every voice number on the project). Webhooks `/voice/signalwire/*`, trusted by `?k=`.
 - **Phone legs** = Compatibility API (Twilio-style REST + cXML = our TeXML minus `participantLabel` /

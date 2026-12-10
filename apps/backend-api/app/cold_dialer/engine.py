@@ -701,7 +701,7 @@ def _dial_some(db: Session, tenant_id: str, s: ColdDialerSettings, room: int, bu
             if book.fleet:
                 logger.info("cold dialer: every number is at today's cap or resting")
             else:
-                logger.warning("cold dialer: no caller ID (set TELNYX_FROM_NUMBERS)")
+                logger.warning("cold dialer: no caller ID (no caller ID numbers on the calling carrier)")
             break
         if budget is not None and not budget.take(lists.get(str(lead.list_id))):
             continue

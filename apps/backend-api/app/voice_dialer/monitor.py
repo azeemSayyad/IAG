@@ -152,7 +152,7 @@ def start(db: Session, tenant_id, user, attempt_id) -> tuple[dict, list[dict]]:
     if not manual.is_manager(user):
         raise MonitorError("Only managers can listen in", 403)
     if not carrier.available():
-        raise MonitorError("Calling is not set up (Telnyx is not configured)", 503)
+        raise MonitorError(f"Calling is not set up ({carrier.LABELS[carrier.active_name()]} is not configured)", 503)
     att = service.find_attempt(db, attempt_id, None)
     if att is None or str(att.tenant_id) != str(tenant_id):
         raise MonitorError("Call not found", 404)
@@ -408,7 +408,7 @@ def start_agent(db: Session, tenant_id, user, agent_user_id) -> tuple[dict, list
             raise MonitorError("On a call dialed by hand — those calls can't be listened to", 409)
         raise MonitorError("No phone line open — nothing to listen to", 409)
     if not carrier.available():
-        raise MonitorError("Calling is not set up (Telnyx is not configured)", 503)
+        raise MonitorError(f"Calling is not set up ({carrier.LABELS[carrier.active_name()]} is not configured)", 503)
     own_call = (
         db.query(VoiceCallAttempt.id)
         .filter(VoiceCallAttempt.agent_user_id == user.id, VoiceCallAttempt.status == "CONNECTED")
