@@ -223,7 +223,33 @@ def test_rule1_dials_agents_times_ratio(env):
     assert len(_cold_atts(env, ("DIALING", "RINGING"))) == 5   # 3 x 2 = 6, capped at 5
 
 
-def test_rule3_three_dials_in_a_row_then_tomorrow(env):
+def test_one_dial_per_attempt_again_3h_later_then_tomorrow(env):
+    # Stan, 2026-12-11: no back-to-back redials — one dial, a 2nd try later the same day.
+    env.agent("Amy")
+    env.settings.lines_per_agent = 1.0
+    env.upload(1)
+    env.engine.tick(env.db, env.tenant)
+    att = _cold_atts(env, ("DIALING",))[0]
+    _ev(env, att, "timeout")
+    lead = _lead(env, att)
+    assert lead.status == "READY" and lead.set_dials == 0 and lead.days_tried == 1 and lead.day_sets == 1
+    assert lead.next_dial_at == datetime(2026, 11, 23, 18, 0, tzinfo=timezone.utc)   # 1 pm ET, 3 h later
+    env.clock["now"] += timedelta(minutes=5)
+    env.engine.tick(env.db, env.tenant)
+    assert len(env.dialed) == 1                          # never right back
+    env.clock["now"] = lead.next_dial_at + timedelta(seconds=1)
+    env.engine.tick(env.db, env.tenant)
+    assert len(env.dialed) == 2
+    att2 = _cold_atts(env, ("DIALING",))[0]
+    assert att2.from_number == att.from_number           # the same caller ID
+    _ev(env, att2, "timeout")
+    lead = _lead(env, att2)
+    assert schedule.hours_tried_list(lead.hours_tried) == [10, 13]
+    assert lead.next_dial_at == datetime(2026, 11, 24, 14, 0, tzinfo=timezone.utc)   # tomorrow 9 am
+
+
+def test_three_dials_setting_still_dials_in_a_row(env):
+    env.settings.dials_per_day = 3
     env.agent("Amy")
     env.settings.lines_per_agent = 1.0
     env.upload(1)
@@ -238,10 +264,10 @@ def test_rule3_three_dials_in_a_row_then_tomorrow(env):
     assert len(env.dialed) == 3
     assert lead.set_dials == 0 and lead.days_tried == 1
     assert schedule.hours_tried_list(lead.hours_tried) == [10]
-    assert lead.next_dial_at == datetime(2026, 11, 24, 14, 0, tzinfo=timezone.utc)   # rule 4: tomorrow 9 am
+    assert lead.next_dial_at == datetime(2026, 11, 23, 18, 0, tzinfo=timezone.utc)   # 2nd attempt 3 h later
     env.clock["now"] += timedelta(minutes=5)
     env.engine.tick(env.db, env.tenant)
-    assert len(env.dialed) == 3                      # nothing more today
+    assert len(env.dialed) == 3                      # nothing more for now
 
 
 def test_rule19_next_day_uses_a_new_hour(env):
@@ -290,7 +316,7 @@ def test_rule2_voicemail_hangs_up_and_redials(env):
     _ev(env, att, "machine")
     assert att.status == "MACHINE" and att.call_uuid in env.hangups
     lead = _lead(env, att)
-    assert lead.status == "READY" and lead.set_dials == 1
+    assert lead.status == "READY" and lead.set_dials == 0 and lead.days_tried == 1   # tried again later
 
 
 def test_rule5_answer_goes_straight_to_a_free_agent(env):
@@ -409,7 +435,7 @@ def test_agent_marks_voicemail_goes_back_to_the_plan(env):
     env.calls.on_answer(env.db, att, att.call_uuid, waited=True)
     qs.disposition(env.db, env.tenant, str(amy.id), str(att.sms_lead_id), "VOICEMAIL")
     lead = _lead(env, att)
-    assert lead.status == "READY" and lead.set_dials == 1
+    assert lead.status == "READY" and lead.days_tried == 1 and lead.next_dial_at > env.clock["now"]
     assert env.db.query(SmsLead).filter(SmsLead.id == att.sms_lead_id).first().status == "COLD"
 
 
@@ -944,11 +970,18 @@ def test_most_lines_default_is_3_and_caps_dialing(env):
 TX1, TX2, FL1, NY1 = "+12145550001", "+15125550002", "+13055550003", "+12125550004"
 
 
-def test_keep_number_two_days_then_switch():
-    assert [schedule.keep_number(d) for d in range(6)] == [False, True, False, True, False, True]
+def test_second_attempt_rules_pure():
+    tz = timezone.utc
+    d = date(2026, 11, 23)
+    at_11 = datetime(2026, 11, 23, 16, 0, tzinfo=tz)            # 11 am ET
+    assert schedule.can_start_set(at_11, "NY", d, 0, 1, 10) == (False, datetime(2026, 11, 23, 18, 0, tzinfo=tz))
+    assert schedule.can_start_set(at_11 + timedelta(hours=2), "NY", d, 0, 1, 10) == (True, None)
+    assert schedule.can_start_set(at_11, "NY", d, 0, 2, 10)[1] == datetime(2026, 11, 24, 14, 0, tzinfo=tz)
+    assert schedule.can_start_set(at_11, "NY", d, 0, 1, 18)[1] == datetime(2026, 11, 24, 14, 0, tzinfo=tz)  # 9 pm: too late
 
 
-def test_caller_id_rotation_over_days(env, monkeypatch):
+def test_caller_id_is_always_the_same_for_a_person(env, monkeypatch):
+    # Stan, 2026-12-11: carriers flag rotating caller IDs — one steady number per person.
     from app.voice_dialer import service as vs
 
     monkeypatch.setattr(vs, "fleet_numbers", lambda: [NY1, TX1, TX2, FL1])
@@ -957,23 +990,21 @@ def test_caller_id_rotation_over_days(env, monkeypatch):
     env.settings.lines_per_agent = 1.0
     env.upload(1, state="TX")
     env.clock["now"] = ET_10AM + timedelta(hours=3)          # 11 am in El Paso (TX's Mountain part)
-    used_by_day = []
-    for day in range(4):
-        froms = []
-        for _ in range(3):                                   # one attempt = 3 dials in a row
+    used = []
+    lead = None
+    for _ in range(5):
+        for _wait in range(10):                              # move to their next due time (zones, hours)
             env.engine.tick(env.db, env.tenant)
-            att = _cold_atts(env, ("DIALING",))[0]
-            froms.append(att.from_number)
-            _ev(env, att, "timeout")
-            env.clock["now"] += timedelta(seconds=schedule.REDIAL_GAP_SECONDS)
-        assert len(set(froms)) == 1                          # same number for the 3 dials (rule 3)
-        used_by_day.append(froms[0])
+            if _cold_atts(env, ("DIALING",)):
+                break
+            env.db.refresh(lead)
+            env.clock["now"] = lead.next_dial_at + timedelta(minutes=1)
+        att = _cold_atts(env, ("DIALING",))[0]
+        used.append(att.from_number)
+        _ev(env, att, "timeout")
         lead = _lead(env, att)
-        env.clock["now"] = lead.next_dial_at + timedelta(hours=4 + day)   # next day, a new hour (rule 19)
-    assert all(n in (TX1, TX2) for n in used_by_day)         # Texas lead -> Texas numbers only
-    assert used_by_day[0] == used_by_day[1]                  # days 1-2: same number (6 dials)
-    assert used_by_day[2] != used_by_day[1]                  # day 3: switched
-    assert used_by_day[3] == used_by_day[2]                  # day 4: kept
+        env.clock["now"] = lead.next_dial_at + timedelta(minutes=1)
+    assert used[0] in (TX1, TX2) and len(set(used)) == 1    # a Texas number, the same every time
 
 
 def test_caller_id_no_number_in_state_uses_any(env, monkeypatch):
@@ -993,7 +1024,7 @@ def test_number_cap_and_warmup_pure():
     assert schedule.number_cap(50, 7) == 35                    # halfway through warm-up
     assert schedule.number_cap(50, 14) == 50
     assert schedule.number_cap(5, 99) == schedule.NUMBER_CAP_MIN
-    assert schedule.dials_per_day(2) == 2 and schedule.dials_per_day(9) == 3
+    assert schedule.dials_per_day(2) == 2 and schedule.dials_per_day(9) == 1 and schedule.dials_per_day(None) == 1
 
 
 def test_florida_oklahoma_3_in_24_hours_pure():
@@ -1075,6 +1106,7 @@ def test_medicare_rows_are_skipped(env):
 
 
 def test_florida_callback_waits_for_the_24_hour_window(env):
+    env.settings.dials_per_day = 3
     env.agent("Amy")
     env.settings.lines_per_agent = 1.0
     env.upload(1, state="FL")
@@ -1494,8 +1526,8 @@ def test_pause_becomes_texml():
 # ---- Stan, 2026-12-06: one history per phone number (re-upload continues) -------------------
 
 def _finish_todays_try(env):
-    """Dial the single lead 3 times (no answer): today's attempt is over."""
-    for _ in range(3):
+    """Dial the single lead (no answer) until its attempt is over."""
+    for _ in range(schedule.dials_per_day(env.settings.dials_per_day)):
         env.engine.tick(env.db, env.tenant)
         att = _cold_atts(env, ("DIALING",))[0]
         _ev(env, att, "timeout")
@@ -1528,6 +1560,7 @@ def test_reupload_mid_attempt_counts_it_as_todays_try(env):
     from app.cold_dialer import lists
     from app.models.cold_dialer import ColdLead
 
+    env.settings.dials_per_day = 3
     env.agent("Amy")
     env.settings.lines_per_agent = 1.0
     first = env.upload(1)

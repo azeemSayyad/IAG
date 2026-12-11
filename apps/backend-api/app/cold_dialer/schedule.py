@@ -5,8 +5,8 @@ directly. The engine (engine.py) only gathers the numbers and calls these.
 
 PDF rule -> function
   1  up to 5 lines, lines per agent          lines_target(), effective_ratio()
-  3  3 dials in a row = one attempt          DIALS_PER_SET, REDIAL_GAP_SECONDS
-  4  one 3-dial attempt per day              can_start_set()
+  3  dials in a row = one attempt            DIALS_PER_SET (1 since Stan 2026-12-11), REDIAL_GAP_SECONDS
+  4  attempts per day                        can_start_set(), ATTEMPTS_PER_DAY (2, 3 h apart)
   8  2 waiting -> no dialing                 lines_target(), ringing_allowed()
   9  ringing counts toward the 2; hang up    ringing_allowed()
  10  1 waiting -> only 1 line                lines_target(), ringing_allowed()
@@ -34,7 +34,9 @@ ALL_HOURS_MASK = (1 << len(HOURS)) - 1
 MAX_LINES = 5             # rule 1: never more than 5 calls at once (the hard ceiling)
 DEFAULT_MAX_LINES = 3     # "Most lines at once" starts at 3 (owner, 2026-11-24); a manager may raise it to 5
 QUEUE_LIMIT = 2           # rule 8: 2 waiting -> stop
-DIALS_PER_SET = 3         # rule 3
+DIALS_PER_SET = 1         # rule 3 was 3 in a row; Stan 2026-12-11: back-to-back redials look like a robocaller
+ATTEMPTS_PER_DAY = 2      # Stan 2026-12-11: "call once, try again later in the day"
+LATER_GAP_HOURS = 3       # the day's 2nd attempt comes at least this many hours after the 1st
 REDIAL_GAP_SECONDS = 3    # rule 3 "in a row": the next dial of the set right after the last ends
 ABANDON_LIMIT_PCT = 3.0   # rule 1
 ABANDON_WARN_PCT = 2.0    # auto-adjust starts easing off here
@@ -54,14 +56,8 @@ HUMAN_GATE_SECONDS = 5
 # (Stan, 2026-12-06).
 TALKED_DAYS = 30
 VOICEMAIL_DROP_SECONDS = 4
-NUMBER_DAYS = 2           # caller ID: one number for 2 days of attempts (6 dials), new one on day 3 (Stan, 2026-11-24)
-
-
-def keep_number(days_tried: int) -> bool:
-    """Caller ID rotation (Stan, 2026-11-24): days 1-2 of a lead's attempts use
-    the same number, day 3 switches, days 3-4 keep that one, day 5 switches...
-    days_tried = finished 3-dial attempts before today's."""
-    return int(days_tried or 0) % NUMBER_DAYS != 0
+# Caller ID: each person always sees the SAME number from us (Stan, 2026-12-11 — the
+# old "new number every 2 days" rotation is what carriers flag). engine.caller_id_for.
 
 
 # ---- client's clock ------------------------------------------------------------------
@@ -110,17 +106,26 @@ def next_day_start(now: datetime, state: str | None) -> datetime:
     return datetime.combine(tomorrow, time(HOUR_START), tzinfo=tz).astimezone(timezone.utc)
 
 
-def can_start_set(now: datetime, state: str | None, set_date: date | None, hours_mask: int) -> tuple[bool, datetime | None]:
-    """May a NEW 3-dial set start for this lead right now?
+def can_start_set(now: datetime, state: str | None, set_date: date | None, hours_mask: int,
+                  day_sets: int = ATTEMPTS_PER_DAY, set_hour: int | None = None) -> tuple[bool, datetime | None]:
+    """May a NEW attempt start for this lead right now?
 
     (True, None) — yes. (False, when) — not now; look again at `when`.
       rule 17: outside 9-8          -> next hour
-      rule 4:  already had today's  -> tomorrow 9 am
-      rule 19: this hour was tried  -> next hour (every day uses a new hour,
-               so after 11 days every hour from 9 am to 7 pm is covered)"""
+      rule 4:  today's attempts done -> tomorrow 9 am (ATTEMPTS_PER_DAY a day,
+               the 2nd at least LATER_GAP_HOURS after the 1st — Stan 2026-12-11)
+      rule 19: this hour was tried  -> next hour (every attempt uses a new hour,
+               so in the end every hour from 9 am to 7 pm is covered)"""
     local = local_now(now, state)
     if set_date is not None and local.date() <= set_date:
-        return False, next_day_start(now, state)
+        if local.date() < set_date or int(day_sets or 0) >= ATTEMPTS_PER_DAY or set_hour is None:
+            return False, next_day_start(now, state)
+        later = set_hour + LATER_GAP_HOURS
+        if later >= HOUR_END:
+            return False, next_day_start(now, state)
+        if local.hour < later:
+            at = datetime.combine(local.date(), time(later), tzinfo=primary_zone(state))
+            return False, at.astimezone(timezone.utc)
     if not in_hours(now, state):
         if local.hour >= HOUR_END:
             return False, next_day_start(now, state)
@@ -231,7 +236,7 @@ def callback_time(choice: str, now: datetime, state: str | None) -> datetime:
 # number per day, calling the same person again and again, quick hang-ups, spam reports.
 # Rotating to fresh numbers makes it worse, so we cap and warm up numbers instead.
 
-DIALS_PER_DAY_CHOICES = (2, 3)        # a day's attempt: 3 (the PDF) or 2 (gentler)
+DIALS_PER_DAY_CHOICES = (1, 2, 3)     # dials in a row per attempt: 1 (Stan 2026-12-11), 2 or 3 (the old PDF rule)
 NUMBER_CAP_DEFAULT = 50               # calls per caller ID per day
 NUMBER_CAP_MIN, NUMBER_CAP_MAX = 10, 200   # Stan 2026-12-10: 50 per number; admin may raise up to 200
 WARMUP_START = 20                     # a brand-new number's first day

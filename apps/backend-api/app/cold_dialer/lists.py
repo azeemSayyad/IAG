@@ -239,7 +239,7 @@ def carry_over(new: ColdLead, old: ColdLead | None, now: datetime) -> str:
     if not (old.total_dials or old.hours_tried):
         return "new"
     for f in ("hours_tried", "days_tried", "total_dials", "last_result", "last_dial_at",
-              "set_date", "set_hour", "set_from", "set_dials"):
+              "set_date", "set_hour", "set_from", "set_dials", "day_sets"):
         setattr(new, f, getattr(old, f))
     if new.set_dials:
         engine.finish_set(new, now)            # an attempt cut short counts: next one tomorrow

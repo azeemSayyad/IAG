@@ -86,6 +86,7 @@ class ColdLead(Base):
     set_from = Column(String(32), nullable=True)                 # caller ID used for the whole set
     hours_tried = Column(Integer, nullable=False, default=0)     # bitmask of 9am..8pm
     days_tried = Column(Integer, nullable=False, default=0)      # finished sets
+    day_sets = Column(Integer, nullable=False, default=0, server_default="0")   # attempts started on set_date (migration 098)
     total_dials = Column(Integer, nullable=False, default=0)
     next_dial_at = Column(DateTime(timezone=True), nullable=True)
     last_result = Column(String(20), nullable=True)
@@ -120,7 +121,7 @@ class ColdDialerSettings(Base):
     auto_adjust = Column(Boolean, nullable=False, default=True)    # drop to 1 line/agent near 3% abandoned
     ring_seconds = Column(Integer, nullable=False, default=25)
     # Number protection (spam-flag research, 2026-11-24)
-    dials_per_day = Column(Integer, nullable=False, default=3)       # dials in a day's attempt: 2 or 3
+    dials_per_day = Column(Integer, nullable=False, default=1)       # dials in an attempt: 1 (Stan 2026-12-11), 2 or 3
     number_daily_cap = Column(Integer, nullable=False, default=50)   # calls per caller ID per day
     warmup = Column(Boolean, nullable=False, default=True)           # a new number starts at 20/day
     rested_numbers = Column(JSONB, nullable=True)                    # {"+1…": "ISO until"} not used till then

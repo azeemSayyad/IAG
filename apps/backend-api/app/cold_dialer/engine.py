@@ -600,21 +600,25 @@ def _last_number(db: Session, lead: ColdLead) -> str | None:
 
 def caller_id_for(db: Session, tenant_id: str, lead: ColdLead, kind: str,
                   book: NumberBook | None = None) -> str | None:
-    """Which of our numbers calls this lead:
-      the 2nd/3rd dial of today's attempt -> the same number (rule 3)
-      a call-back they asked for          -> the number they last heard from
-      a new day's attempt                 -> days 1-2 the same number, day 3 a different
-                                             one, and so on (schedule.keep_number)
-    Always one of our current numbers; a new pick is from the client's state when we can.
-    A number at today's cap or resting isn't kept (except to finish today's attempt)."""
+    """Which of our numbers calls this lead: ALWAYS the number they heard from us
+    before (Stan, 2026-12-11: carriers flag rotating caller IDs) — a new person gets
+    one from their state when we can (least used today). Only a number that is no
+    longer ours or is resting is replaced. One at today's cap -> sticky_waits()."""
     book = book or NumberBook(db, get_settings(db, tenant_id), _now())
     fleet = set(book.fleet)
     if kind == "set" and lead.set_from and (lead.set_from in fleet or not fleet) and lead.set_from not in book.rested:
         return lead.set_from
     last = _last_number(db, lead)
-    if last and last in fleet and book.ok(last) and (kind == "callback" or schedule.keep_number(lead.days_tried)):
-        return last
+    if last and last in fleet and last not in book.rested:
+        return last if book.ok(last) else None
     return _caller_id(db, tenant_id, state=lead.state, avoid=last, book=book)
+
+
+def sticky_full(db: Session, lead: ColdLead, book: NumberBook) -> bool:
+    """Their own caller ID is ours, not resting, but at today's cap: they wait for
+    tomorrow rather than hear a different number."""
+    last = _last_number(db, lead)
+    return bool(last and last in set(book.fleet) and last not in book.rested and not book.ok(last))
 
 
 def _recent_dials(db: Session, lead: ColdLead, now: datetime) -> list[datetime]:
@@ -683,7 +687,8 @@ def _dial_some(db: Session, tenant_id: str, s: ColdDialerSettings, room: int, bu
                 ok = lead.set_date is None or local.date() > lead.set_date
                 when = schedule.next_day_start(now, lead.state)
             else:
-                ok, when = schedule.can_start_set(now, lead.state, lead.set_date, lead.hours_tried)
+                ok, when = schedule.can_start_set(now, lead.state, lead.set_date, lead.hours_tried,
+                                                  lead.day_sets, lead.set_hour)
             if not ok:
                 lead.next_dial_at = when
                 continue
@@ -697,6 +702,9 @@ def _dial_some(db: Session, tenant_id: str, s: ColdDialerSettings, room: int, bu
                 lead.next_dial_at = wait
                 continue
         frm = caller_id_for(db, tenant_id, lead, kind, book)
+        if not frm and sticky_full(db, lead, book):
+            lead.next_dial_at = schedule.next_day_start(now, lead.state)   # their number is full today
+            continue
         if not frm:
             if book.fleet:
                 logger.info("cold dialer: every number is at today's cap or resting")
@@ -715,6 +723,7 @@ def _dial_some(db: Session, tenant_id: str, s: ColdDialerSettings, room: int, bu
         db.refresh(lead)
         if kind == "new":
             lead.set_dials = 0
+            lead.day_sets = (lead.day_sets or 0) + 1 if lead.set_date == local.date() else 1
             lead.set_date = local.date()
             lead.set_hour = local.hour
             lead.set_from = frm
@@ -767,8 +776,9 @@ def _place_call(db: Session, att: VoiceCallAttempt, lead: ColdLead, s: ColdDiale
 # ---- the dialing plan after a call that reached nobody ----------------------------------
 
 def finish_set(lead: ColdLead, now: datetime) -> None:
-    """Today's 3-dial attempt is over (rules 3-4): mark its hour as tried
-    (rule 19); every hour tried -> recycle queue (rule 20); else tomorrow."""
+    """An attempt is over (rules 3-4): mark its hour as tried (rule 19); every
+    hour tried -> recycle queue (rule 20); else the day's 2nd attempt 3 h later,
+    or tomorrow (schedule.can_start_set)."""
     if lead.set_hour is not None:
         lead.hours_tried = (lead.hours_tried or 0) | schedule.hour_bit(lead.set_hour)
     lead.days_tried = (lead.days_tried or 0) + 1
@@ -779,7 +789,9 @@ def finish_set(lead: ColdLead, now: datetime) -> None:
         lead.next_dial_at = None
         return
     lead.status = "READY"
-    lead.next_dial_at = schedule.next_day_start(now, lead.state)
+    ok, when = schedule.can_start_set(now, lead.state, lead.set_date, lead.hours_tried or 0,
+                                      lead.day_sets or 0, lead.set_hour)
+    lead.next_dial_at = when or now     # later today (2nd attempt) or tomorrow
 
 
 def missed(lead: ColdLead, result: str, now: datetime, dials: int = schedule.DIALS_PER_SET) -> None:
@@ -794,6 +806,8 @@ def missed(lead: ColdLead, result: str, now: datetime, dials: int = schedule.DIA
         lead.status = "READY"            # the extra callback dial is over; the plan carries on
         lead.next_dial_at = now
         return
+    if result == "BUSY":
+        lead.day_sets = schedule.ATTEMPTS_PER_DAY   # they declined: no second try today either
     if result == "BUSY" or (lead.set_dials or 0) >= dials:
         finish_set(lead, now)
         return

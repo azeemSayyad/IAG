@@ -323,14 +323,14 @@ Manager on the Dialer when an admin put them on Power Dialer (or Both). Rules li
   (free + pre-dial) as `service.yes_demand` (YES calls ringing + due, in-hours READY_TO_CALL leads)
   needs beyond the free Auto-only agents; a texting caller on hold always pauses cold dialing. A
   Power Dialer answer on hold doesn't stop the YES dialer.
-- **Per person:** 3 dials in a row (3 s apart, same caller ID) = one attempt, once a
-  day, each day an hour of THEIR day not tried before; 9 am–8 pm client time (all
+- **Per person** (Stan 2026-12-11, spam-risk review, migration 098): ONE dial = one attempt (`dials_per_day`
+  setting 1, 2 or 3 in a row), **2 attempts a day ≥ 3 h apart** (`schedule.ATTEMPTS_PER_DAY` / `LATER_GAP_HOURS`,
+  `cold_leads.day_sets`; a rejected/busy call ends the day), each attempt an hour of THEIR day not tried before; 9 am–8 pm client time (all
   zones of the state) → **11 hourly slots**, not 12 (8 pm can't be dialed) → recycle
   queue (page: "Dial all again"). Voicemail (AMD always on) = hang up, next dial.
-- **Caller ID** (`engine.caller_id_for`, Stan 2026-11-24): a number from the client's state
-  (any if we have none there), least-used today; the SAME number for days 1-2 (6 dials),
-  a different one on day 3, kept day 4, switch day 5… (`schedule.keep_number`). A
-  call-back uses the number they last heard.
+- **Caller ID** (`engine.caller_id_for`, Stan 2026-12-11 — rotation removed): a new person gets a number
+  from their state (any if we have none there), least-used today, and then ALWAYS that number; replaced only
+  if it's no longer ours or resting. Their number at today's cap = they wait for tomorrow (`sticky_full`).
 - **Number protection + laws** (spam-flag research, 2026-11-24, migration 081): each caller ID has a
   daily cap (`number_daily_cap`, 50, max 200 — Stan 2026-12-10, migration 096; counts every dialer) with warm-up (new number 20/day →
   full cap over 14 days) and can be rested (`engine.NumberBook`, `POST /cold/numbers/rest`); a

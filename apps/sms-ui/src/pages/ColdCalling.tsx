@@ -294,7 +294,7 @@ function ListsPanel({ lists, removed = [], reload, limitPct }: {
             + `${r.kept_removed ? ` · ${r.kept_removed} stay out (uploaded again since)` : ""}. Press Resume to dial.` });
         }
         if (action === "dial-again") {
-          setMsg({ ok: true, text: `${r.name}: dialing the whole list over — ${(r.restarted || 0).toLocaleString()} people. Still once a day each.` });
+          setMsg({ ok: true, text: `${r.name}: dialing the whole list over — ${(r.restarted || 0).toLocaleString()} people. Still 2 tries a day each, never back to back.` });
         }
       }
       setConfirm(null);
@@ -390,7 +390,7 @@ function ListsPanel({ lists, removed = [], reload, limitPct }: {
                       </>
                     ) : confirmAgain === l.id ? (
                       <>
-                        <span className="text-[11px] text-ink-muted">Start the whole list over? (still once a day each)</span>
+                        <span className="text-[11px] text-ink-muted">Start the whole list over? (still 2 tries a day each)</span>
                         <button onClick={() => act(l.id, "dial-again")} disabled={busy} className="rounded-lg bg-accent px-2.5 py-1 text-xs font-semibold text-white">Dial again</button>
                         <button onClick={() => setConfirmAgain(null)} className={btn}>Cancel</button>
                       </>
@@ -1071,10 +1071,10 @@ function PacingPanel({ s, onSave, busy }: { s: Settings; onSave: (p: Partial<Set
       </div>
       <div className="mb-1 mt-3 text-[11px] font-semibold uppercase tracking-wide text-ink-faint">Protect our numbers</div>
       <div className="divide-y divide-hairline-soft">
-        <div className="flex items-center justify-between gap-3 py-1.5" title="Dials in a row in a person's daily attempt. Fewer = less chance of spam reports.">
-          <span className="text-xs text-ink-soft">Dials per person per day</span>
+        <div className="flex items-center justify-between gap-3 py-1.5" title="Dials in a row per attempt (2 attempts a day, 3 h apart). 1 = no back-to-back redials, the least spam risk.">
+          <span className="text-xs text-ink-soft">Dials in a row per attempt</span>
           <span className="dseg flex gap-0.5 rounded-lg p-0.5">
-            {[2, 3].map((v) => (
+            {[1, 2, 3].map((v) => (
               <button key={v} type="button" onClick={() => setD({ ...d, dials_per_day: v })}
                 className={`rounded-md px-3 py-0.5 text-xs font-semibold ${d.dials_per_day === v ? "dseg-on text-white" : "text-ink-muted hover:text-ink"}`}>{v}</button>
             ))}
@@ -1107,9 +1107,10 @@ function PacingPanel({ s, onSave, busy }: { s: Settings; onSave: (p: Partial<Set
 function RulesPanel({ r }: { r: Overview["rules"] }) {
   const items = [
     `Calls ${hourLabel(r.hour_start)} – ${hourLabel(r.hour_end)} in each client's time zone`,
-    `${r.dials_per_set} dials in a row = one attempt, once a day · rejected call → stop for today`,
+    `${r.dials_per_set === 1 ? "One dial" : `${r.dials_per_set} dials in a row`} per attempt · 2 attempts a day, 3 h apart · rejected call → stop for today`,
+    `Each person always sees the same caller ID from us`,
     `${r.strict_24h_states.join(" / ")}: never more than 3 dials to a person in 24 hours`,
-    `Each day a new hour → after ${r.hour_end - r.hour_start} days, recycle queue`,
+    `Each attempt a new hour → every hour tried, recycle queue`,
     `Voicemail: hang up at once, next dial`,
     `1 waiting → 1 line · ${r.queue_limit} waiting → dialing stops`,
     `${Math.round(r.hold_limit_seconds / 60)} min on hold → they pick a call-back time`,
