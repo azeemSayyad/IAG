@@ -1683,7 +1683,7 @@ export default function AutoDialer() {
               <Empty>No calls here.</Empty>
             ) : (
               <div ref={listRef} className="max-h-[34rem] overflow-y-auto pr-1">
-                <div className="hidden grid-cols-[7rem_minmax(0,1.6fr)_minmax(0,1fr)_minmax(0,1.3fr)_10rem] gap-4 border-b border-hairline px-3 pb-2 text-xs font-semibold text-ink-faint md:grid">
+                <div className="hidden grid-cols-[7rem_minmax(0,1.6fr)_minmax(0,1fr)_minmax(0,1.3fr)_11rem] gap-4 border-b border-hairline px-3 pb-2 text-xs font-semibold text-ink-faint md:grid">
                   <span>When</span><span>Client</span><span>Agent</span><span>Outcome</span><span className="text-right">Recording</span>
                 </div>
                 <ul className="divide-y divide-hairline-soft">
@@ -1691,7 +1691,7 @@ export default function AutoDialer() {
                     const o = outcome(a);
                     return (
                       <li key={a.id} title={a.error || undefined}
-                        className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-2 px-3 py-3 hover:bg-black/[0.03] md:grid-cols-[7rem_minmax(0,1.6fr)_minmax(0,1fr)_minmax(0,1.3fr)_10rem]">
+                        className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-2 px-3 py-3 hover:bg-black/[0.03] md:grid-cols-[7rem_minmax(0,1.6fr)_minmax(0,1fr)_minmax(0,1.3fr)_11rem]">
                         <span className="order-3 text-xs tabular-nums text-ink-faint md:order-none">{when(a.created_at)}</span>
                         <div className="order-1 min-w-0 md:order-none">
                           <div className="min-w-0">

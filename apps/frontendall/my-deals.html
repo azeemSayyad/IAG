@@ -425,7 +425,7 @@ html[data-mode="dark"] #recPlayer{background:#1C2029;border-color:rgba(255,255,2
 <div class="toast" id="toast"></div>
 <div id="recPlayer">
   <span class="rp-label">Recording</span>
-  <audio id="recAudio" controls></audio>
+  <audio id="recAudio" preload="metadata"></audio>
   <button type="button" id="recClose" class="icon-btn" aria-label="Close player" title="Close"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
 </div>
 
@@ -556,6 +556,7 @@ html[data-mode="dark"] #recPlayer{background:#1C2029;border-color:rgba(255,255,2
         // One fixed mini-player so the table layout never shifts.
         var rp=$('#recPlayer'), ra=$('#recAudio');
         ra.onerror = function(){ if(ra.getAttribute('src') && window.__ebShowToast) window.__ebShowToast('Could not load recording', 'error'); };
+        ra.setAttribute('data-download', fileUrl('recording', id, true));   // rec-player.js: its Download button
         ra.src = fileUrl('recording', id, false); rp.classList.add('show');
         var p = ra.play(); if(p && p.catch) p.catch(function(){});   // the player's own ▶ still works
       }else{
@@ -940,5 +941,6 @@ html[data-mode="dark"] #recPlayer{background:#1C2029;border-color:rgba(255,255,2
 })();
 </script>
 <script>(function(){var b=document.getElementById("menuToggle"),s=document.getElementById("sidebar"),o=document.getElementById("sbOverlay");if(!b||!s)return;function open(){s.classList.add("open");if(o)o.classList.add("open");}function close(){s.classList.remove("open");if(o)o.classList.remove("open");}b.addEventListener("click",function(e){e.stopPropagation();s.classList.contains("open")?close():open();});if(o)o.addEventListener("click",close);document.addEventListener("keydown",function(e){if(e.key==="Escape")close();});})();</script>
+<script src="rec-player.js?v=1"></script>
 </body>
 </html>

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
-import { pauseOthers, useRecordingSrc } from "./RecordingPlayer";
+import { useRecordingSrc } from "./RecordingPlayer";
+import AudioPlayer from "./AudioPlayer";
 import { api } from "../lib/api";
 import { getAccessToken } from "../lib/auth";
 import { formatPhone } from "../lib/phone";
@@ -553,7 +554,7 @@ function ManualRecording({ id, status }: { id: string; status: "stored" | "pendi
       </a>
     );
   }
-  return <audio controls autoPlay src={player.src} onError={player.onError} onPlay={pauseOthers} className="h-8 w-full" />;
+  return <AudioPlayer src={player.src} onError={player.onError} downloadUrl={`${player.src}&download=1`} wide />;
 }
 
 function IconPhone({ className = "" }: { className?: string }) {

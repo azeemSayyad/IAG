@@ -31,6 +31,7 @@ from starlette.concurrency import run_in_threadpool
 from fastapi.responses import RedirectResponse, Response
 from sqlalchemy.orm import Session
 
+from app.core.audio import audio_response as _audio_response
 from app.core.database import get_db
 from app.core.deps import get_current_active_user, get_tenant_id, require_role
 from app.models.user import User
@@ -828,31 +829,6 @@ def dialer_recording(
     return resp
 
 
-def _audio_response(request: Request, data: bytes, ctype: str, name: str) -> Response:
-    """Inline audio with Range support (seeking in <audio>)."""
-    total = len(data)
-    headers = {"Accept-Ranges": "bytes", "Cache-Control": "private, max-age=3600",
-               "Content-Disposition": f'inline; filename="{name}.{"wav" if "wav" in ctype else "mp3"}"'}
-    rng = request.headers.get("range")
-    # "bytes=0-" asks for the whole file: answer a plain 200 — it plays through
-    # any proxy, even one that drops Content-Range. Real seeks still get a 206.
-    if rng in ("bytes=0-", "bytes=0-%d" % (total - 1)):
-        rng = None
-    if rng and rng.startswith("bytes=") and total:
-        start_s, _, end_s = rng[6:].partition("-")
-        try:
-            start = int(start_s) if start_s else max(total - int(end_s), 0)
-            end = min(int(end_s), total - 1) if (end_s and start_s) else total - 1
-        except ValueError:
-            raise HTTPException(status_code=416, detail="Invalid range")
-        if start > end or start >= total:
-            return Response(status_code=416, headers={"Content-Range": f"bytes */{total}"})
-        chunk = data[start:end + 1]
-        return Response(content=chunk, status_code=206, media_type=ctype,
-                        headers={**headers, "Content-Range": f"bytes {start}-{end}/{total}", "Content-Length": str(len(chunk))})
-    return Response(content=data, media_type=ctype, headers={**headers, "Content-Length": str(total)})
-
-
 # ---- Manual dialing (Dial drawer) ----
 # Open to every signed-in role. The call log is the caller's own for agents;
 # manager-class sees everyone's and plays the recordings.
@@ -1156,7 +1132,11 @@ def manual_recording(
         raise HTTPException(status_code=404, detail=str(exc))
     if kind == "url":
         return RedirectResponse(payload)
-    return _audio_response(request, payload, ctype, f"manual-call-{call_id}")
+    resp = _audio_response(request, payload, ctype, f"manual-call-{call_id}")
+    if request.query_params.get("download") == "1":
+        ext = "wav" if "wav" in ctype else "mp3"
+        resp.headers["Content-Disposition"] = f'attachment; filename="manual-call-{call_id}.{ext}"'
+    return resp
 
 
 # ---- Simulator (dev only: no Telnyx keys, not production) ----

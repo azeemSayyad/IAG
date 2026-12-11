@@ -1,5 +1,6 @@
-import { useState, type SyntheticEvent } from "react";
+import { useState } from "react";
 import { getAccessToken } from "../lib/auth";
+import AudioPlayer from "./AudioPlayer";
 
 /** The audio address is fixed when the player opens (Stan, 2026-12-05). It carries the
     login token, and the token renews itself: rebuilt on every render, every player
@@ -14,11 +15,6 @@ export function useRecordingSrc(url: () => string) {
     open: () => setSrc(url()),
     onError: () => { if (!retried) { setRetried(true); setSrc(url()); } else setFailed(true); },
   };
-}
-
-/** One recording at a time: starting one pauses every other player on the page. */
-export function pauseOthers(e: SyntheticEvent<HTMLAudioElement>) {
-  document.querySelectorAll("audio").forEach((a) => { if (a !== e.currentTarget) a.pause(); });
 }
 
 /** Play a call recording inline, or download it. <audio> can't send headers, so
@@ -62,10 +58,5 @@ export default function RecordingPlayer({ attemptId, status, download = false }:
       </span>
     );
   }
-  return (
-    <span className="inline-flex items-center gap-1.5">
-      <audio controls autoPlay src={player.src} onError={player.onError} onPlay={pauseOthers} className="h-8 w-56 max-w-full" />
-      {save}
-    </span>
-  );
+  return <AudioPlayer src={player.src} onError={player.onError} downloadUrl={`${player.src}&download=1`} />;
 }

@@ -2,7 +2,7 @@ from datetime import date
 from typing import Optional
 from uuid import UUID, uuid4
 
-from fastapi import APIRouter, Body, Depends, File, HTTPException, Query, UploadFile, status
+from fastapi import APIRouter, Body, Depends, File, HTTPException, Query, Request, UploadFile, status
 from fastapi.responses import RedirectResponse, Response
 from sqlalchemy.orm import Session
 
@@ -821,6 +821,7 @@ def _disposition(filename: str, download: bool) -> str:
 @router.get("/deals/recording/{recording_id}")
 def get_deal_recording(
     recording_id: UUID,
+    request: Request,
     download: bool = Query(False),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_user_from_header_or_query),
@@ -842,11 +843,10 @@ def get_deal_recording(
         if not url:
             raise HTTPException(status_code=404, detail="Recording is unavailable")
         return RedirectResponse(url)
-    return Response(
-        content=bytes(rec.data or b""),
-        media_type=rec.content_type or "application/octet-stream",
-        headers={"Content-Disposition": _disposition(rec.filename or "recording", download)},
-    )
+    from app.core.audio import audio_response   # Range support: the player can seek
+
+    return audio_response(request, bytes(rec.data or b""), rec.content_type or "application/octet-stream",
+                          "recording", disposition=_disposition(rec.filename or "recording", download))
 
 
 # Consent forms are documents, not call audio, so they DO get a size cap — a signed

@@ -9,7 +9,8 @@ import { getAccessToken } from "../lib/auth";
 import { getSocket } from "../lib/socket";
 import { endMonitor, nudgeMonitor, startAgentMonitor } from "../lib/voice";
 import { useMonitor } from "../components/ListenIn";
-import RecordingPlayer from "../components/RecordingPlayer";
+import RecordingPlayer, { useRecordingSrc } from "../components/RecordingPlayer";
+import AudioPlayer from "../components/AudioPlayer";
 import { Drawer } from "../components/Drawer";
 
 type Period = "today" | "yesterday" | "week" | "month" | "custom";
@@ -358,14 +359,13 @@ function DocumentsDrawer({ who, onClose }: { who: { id: string; name: string } |
 }
 
 function ManualRecording({ id, status }: { id: string; status: string | null }) {
-  const [open, setOpen] = useState(false);
+  const player = useRecordingSrc(() => `/api/v1/voice/manual/calls/${id}/recording?token=${encodeURIComponent(getAccessToken() || "")}`);
   if (status === "pending") return <span className="text-xs text-ink-faint">Saving…</span>;
   if (status === "failed") return <span className="text-xs text-danger">Not saved</span>;
   if (status !== "stored") return <span className="text-xs text-ink-faint">—</span>;
-  const src = `/api/v1/voice/manual/calls/${id}/recording?token=${encodeURIComponent(getAccessToken() || "")}`;
-  return open
-    ? <audio controls autoPlay src={src} className="h-8 w-56 max-w-full" />
-    : <button className={btnGhost} onClick={() => setOpen(true)}>▶ Recording</button>;
+  return player.src
+    ? <AudioPlayer src={player.src} onError={player.onError} downloadUrl={`${player.src}&download=1`} />
+    : <button className={btnGhost} onClick={player.open}>▶ Recording</button>;
 }
 
 function Tile({ label, value, sub }: { label: string; value: string | number; sub?: string }) {
