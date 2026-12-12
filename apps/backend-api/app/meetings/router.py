@@ -1,24 +1,27 @@
-"""Meetings on Google Meet (Stan, 2026-12-03).
+"""Meetings on Google Meet (Stan, 2026-12-03) or Zoom inside the portal (2026-12-11).
 
 super_admin creates a meeting with a pasted Google Meet link and invites everyone
 or picked people; invited users see it, get a notification, and a reminder popup
 from 10 minutes before (apps/frontendall/meeting-reminder.js polls /reminders).
+Zoom meetings (provider "zoom", app/meetings/zoom.py) are created on our Zoom account by
+the portal and joined inside the portal with the Meeting SDK (GET /{id}/zoom-join).
 A meeting moves to Past when marked done, or by itself OVERRUN after its planned end.
 """
 import re
 from datetime import datetime, timedelta, timezone
-from typing import Optional
+from typing import Literal, Optional
 from urllib.parse import urlsplit
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Response, status
-from pydantic import AwareDatetime, BaseModel, Field, field_validator
+from pydantic import AwareDatetime, BaseModel, Field, field_validator, model_validator
 from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
 from app.core.deps import get_current_active_user, get_tenant_id, require_role
+from app.meetings import zoom
 from app.models.meeting import Meeting
 from app.models.user import User
 from app.notifications.service import create_notification
@@ -52,7 +55,8 @@ def clean_link(raw: str) -> str:
 class MeetingIn(BaseModel):
     title: str = Field(min_length=1, max_length=160)
     notes: Optional[str] = Field(default=None, max_length=2000)
-    link: str = Field(max_length=300)
+    provider: Literal["meet", "zoom"] = "meet"
+    link: str = Field(default="", max_length=300)   # Google Meet only; Zoom's comes from Zoom
     starts_at: AwareDatetime
     minutes: int = Field(default=60, ge=5, le=480)
     user_ids: Optional[list[UUID]] = None   # None = everyone
@@ -62,10 +66,10 @@ class MeetingIn(BaseModel):
     def _title(cls, v):
         return v.strip() if isinstance(v, str) else v
 
-    @field_validator("link")
-    @classmethod
-    def _link(cls, v):
-        return clean_link(v)
+    @model_validator(mode="after")
+    def _link(self):
+        self.link = clean_link(self.link) if self.provider == "meet" else ""
+        return self
 
 
 def _now() -> datetime:
@@ -107,9 +111,17 @@ def _get(db: Session, tenant_id, meeting_id: UUID) -> Meeting:
     return m
 
 
+def _zoom_or_503():
+    if not zoom.ready():
+        raise HTTPException(status_code=503, detail="Zoom isn't set up on the server yet")
+
+
 def _out(m: Meeting, now: datetime, host: str = "") -> dict:
+    is_zoom = m.provider == "zoom"
     return {
-        "id": str(m.id), "title": m.title, "notes": m.notes, "link": m.link,
+        "id": str(m.id), "title": m.title, "notes": m.notes, "link": m.link, "provider": m.provider,
+        # Where "Join meeting" goes: Meet opens in a new tab; Zoom opens inside the portal.
+        "join_url": f"/sms/#/meetings?join={m.id}" if is_zoom else m.link,
         "starts_at": m.starts_at.isoformat(), "minutes": m.minutes,
         "host": host, "everyone": m.user_ids is None,
         "past": _is_past(m, now), "live": not _is_past(m, now) and now >= m.starts_at,
@@ -179,7 +191,7 @@ def list_meetings(db: Session = Depends(get_db), tenant_id: str = Depends(get_te
 
     rows = [row(m) for m in recent]
     past = sorted([r for r in rows if r["past"]], key=lambda r: r["starts_at"], reverse=True)
-    return {"can_manage": owner, "upcoming": [r for r in rows if not r["past"]],
+    return {"can_manage": owner, "zoom_ready": owner and zoom.ready(), "upcoming": [r for r in rows if not r["past"]],
             "past": (past + [row(m) for m in old])[:PAST_LIMIT]}
 
 
@@ -228,8 +240,15 @@ def create_meeting(body: MeetingIn, bg: BackgroundTasks, db: Session = Depends(g
     if body.starts_at < _now() - timedelta(minutes=5):
         raise HTTPException(status_code=422, detail="That time has already passed")
     m = Meeting(tenant_id=tenant_id, title=body.title, notes=(body.notes or "").strip() or None, link=body.link,
-                starts_at=body.starts_at, minutes=body.minutes,
+                starts_at=body.starts_at, minutes=body.minutes, provider=body.provider,
                 user_ids=_picked(db, tenant_id, body.user_ids), created_by=user.id)
+    if body.provider == "zoom":
+        _zoom_or_503()
+        try:
+            z = zoom.create(body.title, body.starts_at, body.minutes)
+        except zoom.ZoomError as exc:
+            raise HTTPException(status_code=502, detail=str(exc))
+        m.zoom_meeting_id, m.zoom_passcode, m.link = z["id"], z["password"], z["join_url"][:500]
     db.add(m)
     db.flush()
     _tell(db, bg, m, user, _invited(db, m), "New meeting")
@@ -246,9 +265,20 @@ def update_meeting(meeting_id: UUID, body: MeetingIn, bg: BackgroundTasks, db: S
     moved = body.starts_at != m.starts_at
     if moved and body.starts_at < _now() - timedelta(minutes=5):
         raise HTTPException(status_code=422, detail="That time has already passed")
-    new_link = body.link != m.link
+    if body.provider != m.provider:
+        raise HTTPException(status_code=422, detail="Can't switch between Zoom and Google Meet. Cancel it and create a new one.")
+    is_zoom = m.provider == "zoom"
+    new_link = not is_zoom and body.link != m.link
+    if is_zoom and (moved or body.title != m.title or body.minutes != m.minutes):
+        _zoom_or_503()
+        try:
+            zoom.update(m.zoom_meeting_id, body.title, body.starts_at, body.minutes)
+        except zoom.ZoomError as exc:
+            raise HTTPException(status_code=502, detail=str(exc))
     before = {u.id: u for u in _invited(db, m)}
-    m.title, m.notes, m.link = body.title, (body.notes or "").strip() or None, body.link
+    m.title, m.notes = body.title, (body.notes or "").strip() or None
+    if not is_zoom:
+        m.link = body.link
     m.starts_at, m.minutes = body.starts_at, body.minutes
     m.user_ids = _picked(db, tenant_id, body.user_ids)
     db.flush()
@@ -284,6 +314,37 @@ def cancel_meeting(meeting_id: UUID, bg: BackgroundTasks, db: Session = Depends(
     m = _get(db, tenant_id, meeting_id)
     if not _is_past(m, _now()):
         _tell(db, bg, m, user, _invited(db, m), "Meeting cancelled")
+        if m.provider == "zoom" and m.zoom_meeting_id and zoom.ready():
+            zoom.delete(m.zoom_meeting_id)
     m.cancelled_at = _now()
     db.commit()
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.get("/{meeting_id}/zoom-join")
+def zoom_join(meeting_id: UUID, db: Session = Depends(get_db), tenant_id: str = Depends(get_tenant_id),
+              user: User = Depends(get_current_active_user)):
+    """What the browser SDK needs to join one Zoom meeting: only for people invited (or a
+    super_admin), only while it's open. A super_admin joins as host (ZAK)."""
+    owner = user.role in ("super_admin", "dev")
+    q = db.query(Meeting).filter(Meeting.id == meeting_id, Meeting.tenant_id == tenant_id,
+                                 Meeting.cancelled_at.is_(None))
+    m = (q if owner else _mine(db, tenant_id, user).filter(Meeting.id == meeting_id)).first()
+    if not m or m.provider != "zoom" or not m.zoom_meeting_id:
+        raise HTTPException(status_code=404, detail="Meeting not found")
+    if _is_past(m, _now()):
+        raise HTTPException(status_code=409, detail="This meeting is over")
+    _zoom_or_503()
+    zak = ""
+    if owner:
+        try:
+            zak = zoom.zak()
+        except zoom.ZoomError:
+            pass   # joins as a participant instead
+    return {
+        "sdk_key": zoom.settings.ZOOM_SDK_KEY,
+        "signature": zoom.signature(m.zoom_meeting_id, host=bool(zak)),
+        "meeting_number": m.zoom_meeting_id, "password": m.zoom_passcode or "",
+        "user_name": _name(user), "user_email": user.email or "", "zak": zak,
+        "title": m.title, "host": bool(zak),
+    }

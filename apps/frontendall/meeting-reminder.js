@@ -23,6 +23,12 @@
   function dismiss(k) { try { localStorage.setItem(KEY, JSON.stringify(dismissed().concat(k).slice(-40))); } catch (e) {} }
   function seen() { try { return JSON.parse(localStorage.getItem(SEEN) || "[]"); } catch (e) { return []; } }
   function markSeen(k) { try { localStorage.setItem(SEEN, JSON.stringify(seen().concat(k).slice(-80))); } catch (e) {} }
+  // Zoom meetings open inside the portal (/sms/#/meetings?join=<id>); Google Meet in a new tab.
+  function setJoin(a, m) {
+    var url = m.join_url || m.link;
+    a.href = url;
+    if (/^https?:/i.test(url)) { a.target = "_blank"; a.rel = "noopener noreferrer"; }
+  }
   function seenKey(m) { return [m.id, m.starts_at, m.link].join("|"); }
   function keyOf(m) { return [m.id, m.starts_at, m.link, m.starts_in > 0 ? "soon" : "now"].join("|"); }
 
@@ -116,7 +122,7 @@
     function esc(e) { if (e.key === "Escape") close(); }
     if (m.remind) {
       var j = el("a", "p-main", "Join meeting");
-      j.href = m.link; j.target = "_blank"; j.rel = "noopener noreferrer";
+      setJoin(j, m);
       j.addEventListener("click", function () { dismiss(keyOf(m)); dismiss(keyOf(m).replace(/\|soon$/, "|now")); remove(); setTimeout(close, 0); });
       btns.appendChild(j);
     } else {
@@ -155,7 +161,7 @@
     card.appendChild(el("div", "m-title", m.title));
     card.appendChild(el("div", "m-hint", "If you take calls or leads, finish yours and go Offline in Lead Manager first."));
     var row = el("div", "m-row"), join = el("a", "", "Join meeting"), no = el("button", "", "Dismiss");
-    join.href = m.link; join.target = "_blank"; join.rel = "noopener noreferrer"; no.type = "button";
+    setJoin(join, m); no.type = "button";
     function hide() { dismiss(k); remove(); check(); }
     no.addEventListener("click", hide);
     // Joined: no second card when the start time comes.

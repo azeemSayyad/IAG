@@ -147,6 +147,16 @@ class Settings(BaseSettings):
     TELNYX_CREDENTIAL_CONNECTION_ID: str = ""  # SIP connection agents' browsers log in to
     TELNYX_FROM_NUMBERS: str = ""       # our Telnyx numbers, comma-separated (caller IDs)
     TELNYX_API_BASE_URL: str = "https://api.telnyx.com/v2"
+    # Zoom meetings inside the portal (Meetings page, app/meetings/zoom.py). Two Zoom
+    # Marketplace apps: Server-to-Server OAuth (creates / changes / deletes meetings) and a
+    # General app with Meeting SDK on (its Client ID + Secret sign the browser's join).
+    # HOST_USER = the Zoom login (email) that hosts every meeting. Blank = Zoom not offered.
+    ZOOM_ACCOUNT_ID: str = ""
+    ZOOM_CLIENT_ID: str = ""
+    ZOOM_CLIENT_SECRET: str = ""
+    ZOOM_SDK_KEY: str = ""
+    ZOOM_SDK_SECRET: str = ""
+    ZOOM_HOST_USER: str = "me"
     # SignalWire (calls, Stan 2026-12-10): Space host, Project ID + API token (Basic auth),
     # Signing Key (webhook signatures). FROM_NUMBERS optional — blank = every voice number
     # on the project (read from the API).

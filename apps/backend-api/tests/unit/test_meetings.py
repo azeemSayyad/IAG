@@ -32,7 +32,8 @@ def test_link_refused(raw):
 def test_only_super_admin_manages():
     for route in r.router.routes:
         gated = any(d.call is r._require_owner for d in route.dependant.dependencies)
-        assert gated == (route.path not in ("/meetings", "/meetings/reminders", "/meetings/open") or route.methods != {"GET"}), route.path
+        open_gets = ("/meetings", "/meetings/reminders", "/meetings/open", "/meetings/{meeting_id}/zoom-join")
+        assert gated == (route.path not in open_gets or route.methods != {"GET"}), route.path
     with pytest.raises(HTTPException):
         r._require_owner(SimpleNamespace(role="agent"))
 
@@ -175,3 +176,69 @@ def test_open_list_for_popup_and_badge(e):
     soon.ended_at = datetime.now(timezone.utc)            # done: off the badge
     e.db.commit()
     assert set(opened(e.ann)) == {"Later"}
+
+
+@pytest.fixture
+def fake_zoom(monkeypatch):
+    calls = []
+    monkeypatch.setattr(r.zoom, "ready", lambda: True)
+    monkeypatch.setattr(r.zoom, "create", lambda t, st, mi: calls.append(("create", t, mi)) or
+                        {"id": "81234567890", "password": "pw1", "join_url": "https://us05web.zoom.us/j/81234567890?pwd=x"})
+    monkeypatch.setattr(r.zoom, "update", lambda i, t, st, mi: calls.append(("update", i, mi)))
+    monkeypatch.setattr(r.zoom, "delete", lambda i: calls.append(("delete", i)))
+    monkeypatch.setattr(r.zoom, "zak", lambda: "zak-token")
+    monkeypatch.setattr(r.zoom.settings, "ZOOM_SDK_KEY", "sdkkey")
+    monkeypatch.setattr(r.zoom.settings, "ZOOM_SDK_SECRET", "sdksecret")
+    return calls
+
+
+def test_zoom_body_needs_no_link():
+    b = r.MeetingIn(title="T", provider="zoom", link="anything", starts_at=datetime(2030, 1, 1, tzinfo=timezone.utc))
+    assert b.link == ""
+    with pytest.raises(ValidationError):                  # Meet still needs its link
+        r.MeetingIn(title="T", starts_at=datetime(2030, 1, 1, tzinfo=timezone.utc))
+
+
+def test_zoom_not_set_up(e, monkeypatch):
+    monkeypatch.setattr(r.zoom, "ready", lambda: False)
+    with pytest.raises(HTTPException) as x:
+        r.create_meeting(e.body(provider="zoom"), BackgroundTasks(), e.db, e.tid, e.boss)
+    assert x.value.status_code == 503
+    assert e.listed(e.boss)["zoom_ready"] is False
+
+
+def test_zoom_meeting(e, fake_zoom):
+    import jwt
+    m = e.make(provider="zoom", user_ids=[e.ann.id])
+    assert m.zoom_meeting_id == "81234567890" and m.link.startswith("https://us05web.zoom.us/j/")
+    row = e.listed(e.ann)["upcoming"][0]
+    assert row["provider"] == "zoom" and row["join_url"] == f"/sms/#/meetings?join={m.id}"
+    assert e.listed(e.boss)["zoom_ready"] and not e.listed(e.ann)["zoom_ready"]
+
+    ann = r.zoom_join(m.id, e.db, e.tid, e.ann)
+    assert ann["meeting_number"] == "81234567890" and ann["password"] == "pw1" and ann["zak"] == ""
+    claims = jwt.decode(ann["signature"], "sdksecret", algorithms=["HS256"])
+    assert claims["appKey"] == "sdkkey" and claims["mn"] == "81234567890" and claims["role"] == 0
+    boss = r.zoom_join(m.id, e.db, e.tid, e.boss)
+    assert boss["zak"] == "zak-token" and jwt.decode(boss["signature"], "sdksecret", algorithms=["HS256"])["role"] == 1
+    with pytest.raises(HTTPException) as x:              # not invited
+        r.zoom_join(m.id, e.db, e.tid, e.bob)
+    assert x.value.status_code == 404
+
+    e.put(m, e.body(provider="zoom", starts_at=m.starts_at, user_ids=[e.ann.id], minutes=30))
+    assert fake_zoom[-1] == ("update", "81234567890", 30) and m.link.startswith("https://us05web")
+    with pytest.raises(HTTPException) as x:              # no switching to Meet
+        e.put(m, e.body(starts_at=m.starts_at, user_ids=[e.ann.id]))
+    assert x.value.status_code == 422
+    r.cancel_meeting(m.id, BackgroundTasks(), e.db, e.tid, e.boss)
+    assert fake_zoom[-1] == ("delete", "81234567890")
+
+
+def test_zoom_join_refused_when_over_or_meet(e, fake_zoom):
+    meet = e.make()
+    with pytest.raises(HTTPException):
+        r.zoom_join(meet.id, e.db, e.tid, e.boss)
+    z = e.make(provider="zoom", start=-200)
+    with pytest.raises(HTTPException) as x:
+        r.zoom_join(z.id, e.db, e.tid, e.ann)
+    assert x.value.status_code == 409

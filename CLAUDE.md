@@ -250,7 +250,15 @@ planned end (`apps/frontendall/meeting-reminder.js`, loaded by `prefs-extras.js`
 bump its `?v=` in both). The same script (one poll of `GET /meetings/open`) shows invited people a popup
 once per meeting (details, who created it and when; again if time/link change; not for the creator,
 `localStorage.ebMeetingSeen`) and a count on the sidebar Meetings link ("Live" while one runs) until done. Past = Mark done, or by itself 30 min after the planned end. Over 60 min on free
-Meet: Edit → paste a new link, open pages update live (`inapp_message` kind `meeting`). Agents go Offline
+Meet: Edit → paste a new link, open pages update live (`inapp_message` kind `meeting`).
+**Zoom inside the portal** (2026-12-11, migration 099 `meetings.provider` meet|zoom, `zoom_meeting_id/_passcode`):
+`app/meetings/zoom.py` creates/updates/deletes the meeting on our Zoom account (Server-to-Server OAuth app
+"IAG Portal API", host `ZOOM_HOST_USER=me` — the account owner; the gmail is NOT a Zoom user) and signs the
+browser join (General app's Meeting SDK keys, `ZOOM_SDK_KEY/_SECRET`); `GET /meetings/{id}/zoom-join` = invited
+people only, super_admin gets a ZAK = host. Page `components/ZoomRoom.tsx` (`#/meetings?join=<id>`, reminder card
+links there) loads SDK 6.10.5 from Zoom's CDN — NOT npm (it needs React 18, we run 19). No ZOOM_* keys = new meetings
+can't be created. The page offers ONLY Zoom (owner, 2026-12-12; the API still takes `provider: meet`, old Meet meetings
+keep working). Free Zoom ends at 40 min. Verified live 2026-12-11: create, join as host, leave, cancel deletes on Zoom. Agents go Offline
 themselves; recordings are added by hand to Training. Tests: `tests/unit/test_meetings.py`,
 `.localpreview/verify-meetings.mjs` (against :8000, serve.py has no WebSockets).
 
