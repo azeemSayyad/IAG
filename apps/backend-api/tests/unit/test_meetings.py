@@ -219,6 +219,8 @@ def test_zoom_meeting(e, fake_zoom):
     assert ann["meeting_number"] == "81234567890" and ann["password"] == "pw1" and ann["zak"] == ""
     claims = jwt.decode(ann["signature"], "sdksecret", algorithms=["HS256"])
     assert claims["appKey"] == "sdkkey" and claims["mn"] == "81234567890" and claims["role"] == 0
+    guest = r.zoom_join(m.id, e.db, e.tid, e.boss, guest=True)   # our Zoom host is busy elsewhere
+    assert guest["zak"] == "" and jwt.decode(guest["signature"], "sdksecret", algorithms=["HS256"])["role"] == 0
     boss = r.zoom_join(m.id, e.db, e.tid, e.boss)
     assert boss["zak"] == "zak-token" and jwt.decode(boss["signature"], "sdksecret", algorithms=["HS256"])["role"] == 1
     with pytest.raises(HTTPException) as x:              # not invited

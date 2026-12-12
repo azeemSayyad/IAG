@@ -48,6 +48,8 @@ function message(e: unknown): string {
     const d = JSON.parse(text.slice(text.indexOf("{"))).detail;
     if (typeof d === "string") return d;
   } catch { /* not the API's JSON */ }
+  if (/other meetings in progress/i.test(text))
+    return "Another meeting is still running on our Zoom account (it can run one at a time). End or leave that one, then join again.";
   return text || "Couldn't join the meeting.";
 }
 
@@ -60,6 +62,7 @@ export default function ZoomRoom({ meetingId, onClose }: { meetingId: string; on
   const [state, setState] = useState<"joining" | "in" | "error">("joining");
   const [err, setErr] = useState("");
   const [title, setTitle] = useState("");
+  const [note, setNote] = useState("");
   // Full screen is asked for the WHOLE page (not this panel): in browser full screen only the
   // full-screen element shows, and our title bar + Zoom's pop-outs live on <body> outside it.
   // Joining opens the meeting full screen (owner, 2026-12-12). The browser allows full screen
@@ -151,10 +154,21 @@ export default function ZoomRoom({ meetingId, onClose }: { meetingId: string; on
           },
         });
         c.on("connection-change", (p) => { if (p.state === "Closed") onClose(); });
-        await c.join({
-          signature: j.signature, meetingNumber: j.meeting_number, password: j.password,
-          userName: j.user_name, userEmail: j.user_email, ...(j.zak ? { zak: j.zak } : {}),
+        const go = (x: Join) => c.join({
+          signature: x.signature, meetingNumber: x.meeting_number, password: x.password,
+          userName: x.user_name, userEmail: x.user_email, ...(x.zak ? { zak: x.zak } : {}),
         });
+        try {
+          await go(j);
+        } catch (e) {
+          // Our Zoom account hosts every meeting and can host only one at a time. If another
+          // is still going, join this one as a participant instead of failing.
+          if (!j.zak || !/other meetings in progress/i.test(message(e))) throw e;
+          const g = await api<Join>(`/meetings/${meetingId}/zoom-join?guest=1`);
+          if (gone) return;
+          setNote("Another meeting is still running on our Zoom account, so you joined as a participant, not host.");
+          await go(g);
+        }
         if (!gone) setState("in");
       } catch (e) {
         if (!gone) { setErr(message(e)); setState("error"); }
@@ -245,6 +259,9 @@ export default function ZoomRoom({ meetingId, onClose }: { meetingId: string; on
                   onClick={() => { shrink(); onClose(); }}>{state === "in" ? "Leave meeting" : "Close"}</button>
         </div>
       </div>
+      )}
+      {note && state === "in" && (
+        <div className="mb-2 rounded-lg border border-amber-400/40 bg-amber-400/10 px-3 py-1.5 text-xs font-semibold text-amber-600">{note}</div>
       )}
       {state === "error" && (
         <div role="alert" className="rounded-lg border border-danger/30 bg-danger/10 px-3 py-2 text-xs font-semibold text-danger">{err}</div>

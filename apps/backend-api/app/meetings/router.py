@@ -323,9 +323,11 @@ def cancel_meeting(meeting_id: UUID, bg: BackgroundTasks, db: Session = Depends(
 
 @router.get("/{meeting_id}/zoom-join")
 def zoom_join(meeting_id: UUID, db: Session = Depends(get_db), tenant_id: str = Depends(get_tenant_id),
-              user: User = Depends(get_current_active_user)):
+              user: User = Depends(get_current_active_user), guest: bool = False):
     """What the browser SDK needs to join one Zoom meeting: only for people invited (or a
-    super_admin), only while it's open. A super_admin joins as host (ZAK)."""
+    super_admin), only while it's open. A super_admin joins as host (ZAK) unless `guest`:
+    our one Zoom host can run one meeting at a time, so when another is still going the page
+    asks again with guest=1 and joins as a participant."""
     owner = user.role in ("super_admin", "dev")
     q = db.query(Meeting).filter(Meeting.id == meeting_id, Meeting.tenant_id == tenant_id,
                                  Meeting.cancelled_at.is_(None))
@@ -336,7 +338,7 @@ def zoom_join(meeting_id: UUID, db: Session = Depends(get_db), tenant_id: str = 
         raise HTTPException(status_code=409, detail="This meeting is over")
     _zoom_or_503()
     zak = ""
-    if owner:
+    if owner and not guest:
         try:
             zak = zoom.zak()
         except zoom.ZoomError:
