@@ -11,6 +11,8 @@
 import React, { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { api } from "../lib/api";
 import { Drawer, Field, drawerCtl } from "../components/Drawer";
+import { isOwner } from "../lib/auth";
+import SiteLogins from "../components/SiteLogins";
 
 type Contact = {
   id: string;
@@ -49,7 +51,30 @@ const btnGhost = "rounded-lg border border-hairline px-3 py-1.5 text-xs font-sem
 
 const BLANK = { name: "", phone: "", email: "", role: "", notes: "" };
 
+/* Two tabs: People (the phone book, admin-class) and Websites & passwords
+   (the logins we use, super_admin + dev only — mirrors /contacts/logins). */
+type Tab = "people" | "logins";
+const TAB_KEY = "ebContactsTab";
+
 export default function Contacts() {
+  const owner = isOwner();
+  const [tab, setTab] = useState<Tab>(() =>
+    owner && localStorage.getItem(TAB_KEY) === "logins" ? "logins" : "people");
+  const pick = (t: Tab) => { setTab(t); localStorage.setItem(TAB_KEY, t); };
+  const tabs = owner ? (
+    <div className="inline-flex rounded-xl border border-hairline bg-white p-0.5 text-xs font-bold">
+      {([["people", "📇 People"], ["logins", "🔐 Websites & passwords"]] as const).map(([k, label]) => (
+        <button key={k} onClick={() => pick(k)}
+                className={`rounded-lg px-3 py-1.5 ${tab === k ? "bg-accent text-white" : "text-ink-muted hover:text-ink"}`}>
+          {label}
+        </button>
+      ))}
+    </div>
+  ) : null;
+  return tab === "logins" && owner ? <SiteLogins tabs={tabs} /> : <People tabs={tabs} />;
+}
+
+function People({ tabs }: { tabs: ReactNode }) {
   const [rows, setRows] = useState<Contact[]>([]);
   const [q, setQ] = useState("");
   const [open, setOpen] = useState(false);
@@ -112,6 +137,7 @@ export default function Contacts() {
           <p className="text-xs text-ink-muted">
             The company phone book — agents, staff, vendors. Tap a number to call.
           </p>
+          {tabs && <div className="mt-2">{tabs}</div>}
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <div className="relative">
@@ -205,7 +231,7 @@ export default function Contacts() {
                       Call
                     </a>
                   )}
-                  <span className="flex gap-0.5 opacity-0 transition group-hover:opacity-100 focus-within:opacity-100">
+                  <span className="flex gap-0.5">
                     <IconBtn label="Edit" onClick={() => {
                       setEditing(c);
                       setF({ name: c.name, phone: c.phone || "", email: c.email || "",

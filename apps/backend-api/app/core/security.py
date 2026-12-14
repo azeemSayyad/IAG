@@ -75,7 +75,12 @@ def decode_token(token: str) -> dict:
 
 def signed_out(payload: dict, user) -> bool:
     """True when an admin signed this user out of the portal (Agents page -> Log out)
-    after this token was issued. Tokens from before 097 carry no iat: refused too."""
+    after this token was issued. Tokens from before 097 carry no iat: refused too.
+    Also a super_admin token that never passed the two-step code (app/auth/mfa.py)."""
+    from app.auth import mfa
+
+    if mfa.missing(payload, user):
+        return True
     at = getattr(user, "signed_out_at", None)
     if at is None:
         return False

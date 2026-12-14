@@ -8,7 +8,7 @@
 <link rel="apple-touch-icon" href="assets/apple-touch-icon.png"/>
 <script src="brand.js?v=2"></script>
 <script src="i18n-dict.js?v=2"></script>
-<script src="prefs-extras.js?v=46"></script>
+<script src="prefs-extras.js?v=47"></script>
 <script src="coach.js" defer></script>
 <link rel="preconnect" href="https://fonts.googleapis.com"/>
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin/>
@@ -679,7 +679,7 @@ html[data-mode="dark"] .um-tbl th{color:rgba(255,255,255,.45)}
 html[data-mode="dark"] .um-tbl tbody tr:hover td{background:rgba(255,255,255,.03)}
 html[data-mode="dark"] .um-tag.mut{background:rgba(255,255,255,.08);color:#C9CFD8}
 </style>
-  <script src="services/api.js?v=11"></script>
+  <script src="services/api.js?v=13"></script>
   <script src="services/error-boundary.js?v=31"></script>
 </head>
 <body>
@@ -1601,6 +1601,8 @@ html[data-mode="dark"] .um-tag.mut{background:rgba(255,255,255,.08);color:#C9CFD
       </div>
       <div class="umh-actions">
         <button class="btn ghost" type="button" id="udReset">Reset password</button>
+        <!-- Two-step sign-in reset (lost phone): super_admin rows, seen by super_admin/dev. -->
+        <button class="btn ghost" type="button" id="udMfaReset" style="display:none" title="Lost phone: they scan a new QR code at their next sign-in">Reset 2-step</button>
         <button class="btn confirm-danger" type="button" id="udRemove">Remove</button>
       </div>
       <button class="btn" type="button" id="udSheet">View as sheet</button>
@@ -3287,6 +3289,7 @@ html[data-mode="dark"] .um-tag.mut{background:rgba(255,255,255,.08);color:#C9CFD
       var h=HEData||{}, bank=h.bank_info||{}, ec=h.emergency_contact||{}, html='', onSave=null, fs;
       if(sec==='account'){
         fs=[
+          {n:'first_name',l:'First name'},{n:'last_name',l:'Last name'},
           {n:'role',l:'Role',t:'select',opts:IS_HEAD ? [['agent','Agent']] : [['agent','Agent'],['lead','Team Lead'],['manager','Manager'],['head','Head Manager'],['tenant_admin','Admin'],['super_admin','Super Admin']]},
           {n:'status',l:'Status',t:'select',opts:[['active','Active'],['suspended','Suspended']]},
           {n:'date_of_birth',l:'Date of birth',t:'date'},{n:'ssn',l:'SSN'},{n:'phone',l:'Phone'},
@@ -3294,15 +3297,23 @@ html[data-mode="dark"] .um-tag.mut{background:rgba(255,255,255,.08);color:#C9CFD
           {n:'marital_status',l:'Marital status',t:'select',opts:['Single','Married','Other']},
           {n:'drivers_license_number',l:'Driver license #'}
         ];
-        var cur={role:(HEUser&&HEUser.role)||'',status:(HEUser&&HEUser.status)||'',date_of_birth:String(h.date_of_birth||'').slice(0,10),ssn:h.ssn,phone:h.phone,gender:h.gender,marital_status:h.marital_status,drivers_license_number:h.drivers_license_number};
+        var cur={first_name:(HEUser&&HEUser.first_name)||'',last_name:(HEUser&&HEUser.last_name)||'',role:(HEUser&&HEUser.role)||'',status:(HEUser&&HEUser.status)||'',date_of_birth:String(h.date_of_birth||'').slice(0,10),ssn:h.ssn,phone:h.phone,gender:h.gender,marital_status:h.marital_status,drivers_license_number:h.drivers_license_number};
         html='<div class="ef-grid">'+fs.map(function(f){return efRow(f,cur[f.n]);}).join('')+efActions()+'</div>';
         onSave=function(m){
           var ub={}, hb={};
           if(HEUser && m.role.value && m.role.value!==HEUser.role) ub.role=m.role.value;
           if(HEUser && m.status.value && m.status.value!==HEUser.status) ub.status=m.status.value;
+          var fn=m.first_name.value.replace(/\s+/g,' ').trim(), ln=m.last_name.value.replace(/\s+/g,' ').trim();
+          if(!fn) return Promise.reject(new Error('First name is required'));
+          if(HEUser && fn!==(HEUser.first_name||'')) ub.first_name=fn;
+          if(HEUser && ln!==(HEUser.last_name||'')) ub.last_name=ln;
           ['date_of_birth','ssn','phone','gender','marital_status','drivers_license_number'].forEach(function(k){ hb[k]=efClean(m[k].value, k==='date_of_birth'); });
           var jobs=[patchHiree(hb)];
-          if(Object.keys(ub).length) jobs.push(window.__ebAPI.patch('/admin/users/'+encodeURIComponent(HEUser.id), ub));
+          if(Object.keys(ub).length) jobs.push(window.__ebAPI.patch('/admin/users/'+encodeURIComponent(HEUser.id), ub).then(function(r){
+            // Keep the open modal + the user list in step with what was saved.
+            ['first_name','last_name','role','status'].forEach(function(k){ if(r && r[k]!=null) HEUser[k]=r[k]; });
+            if(typeof loadUsers==='function') loadUsers();
+          }));
           return Promise.all(jobs);
         };
       } else if(sec==='address'){
@@ -3419,7 +3430,20 @@ html[data-mode="dark"] .um-tag.mut{background:rgba(255,255,255,.08);color:#C9CFD
     function openDetail(u){
       var name=fullName(u), ag=agentByUser[String(u.id)];
       dName.textContent=name;
-      dSub.innerHTML='<span class="em">'+esc(u.email||'')+'</span>'+statusTag(u.status)+'<span class="um-tag mut">'+esc(roleLabel(u.role))+'</span>';
+      var isOwnerRow=(u.role==='super_admin');
+      dSub.innerHTML='<span class="em">'+esc(u.email||'')+'</span>'+statusTag(u.status)+'<span class="um-tag mut">'+esc(roleLabel(u.role))+'</span>'+
+        (isOwnerRow?'<span class="um-tag mut" title="Two-step sign-in (authenticator app code)">'+(u.mfa_on?'2-step on':'2-step not set up yet')+'</span>':'');
+      var dMfa=document.getElementById('udMfaReset');
+      if(dMfa){
+        var myRole=''; try{ myRole=localStorage.getItem('ebRole')||''; }catch(_){}
+        dMfa.style.display=(isOwnerRow && u.mfa_on && (myRole==='super_admin'||myRole==='dev'))?'':'none';
+        dMfa.onclick=function(){
+          if(!confirm('Reset two-step sign-in for '+name+'?\n\nUse this when they lost their phone. They will scan a new QR code at their next sign-in.')) return;
+          window.__ebAPI.post('/admin/users/'+u.id+'/mfa-reset',{})
+            .then(function(){ toast('Two-step reset — they set it up again at their next sign-in','accent'); u.mfa_on=false; openDetail(u); })
+            .catch(function(e){ toast('Failed: '+((e&&e.message)||'error'),'danger'); });
+        };
+      }
 
       // Top-bar actions: Reset password + Remove act on this user.
       var dReset=document.getElementById('udReset'), dRemove=document.getElementById('udRemove');

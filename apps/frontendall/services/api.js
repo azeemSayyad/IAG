@@ -30,8 +30,25 @@
     return null;
   }
 
-  function setCached(url, data) {
+  // Bumped on every successful write. A GET that started BEFORE a write may
+  // carry the old data, so it is not cached (see api.get).
+  var cacheGen = 0;
+
+  function setCached(url, data, gen) {
+    if (gen !== cacheGen) return;
     responseCache[cacheKey(url)] = { data: data, ts: Date.now() };
+  }
+
+  // Any write (POST / PATCH / DELETE / upload) changes data, so the cached GETs
+  // are stale: drop them, or a list reloaded right after e.g. removing a user
+  // would still show that user for up to CACHE_TTL.
+  function invalidating(p) {
+    return p.then(function (data) {
+      responseCache = {};
+      inFlight = {};
+      cacheGen++;
+      return data;
+    });
   }
 
   var api = {
@@ -49,8 +66,9 @@
       if (cached) return Promise.resolve(cached);
       // Deduplicate in-flight GETs
       if (inFlight[url]) return inFlight[url];
+      var gen = cacheGen;
       var p = makeRequest('GET', url).then(function(data){
-        setCached(url, data);
+        setCached(url, data, gen);
         delete inFlight[url];
         return data;
       }).catch(function(err){
@@ -62,15 +80,15 @@
     },
 
     post: function (path, body) {
-      return makeRequest('POST', API_URL + '/api/v1' + path, body);
+      return invalidating(makeRequest('POST', API_URL + '/api/v1' + path, body));
     },
 
     patch: function (path, body) {
-      return makeRequest('PATCH', API_URL + '/api/v1' + path, body);
+      return invalidating(makeRequest('PATCH', API_URL + '/api/v1' + path, body));
     },
 
     del: function (path) {
-      return makeRequest('DELETE', API_URL + '/api/v1' + path);
+      return invalidating(makeRequest('DELETE', API_URL + '/api/v1' + path));
     },
 
     // Invalidate the GET response cache so the next reads fetch fresh data.
@@ -81,7 +99,7 @@
     },
 
     upload: function (path, formData) {
-      return makeUpload(API_URL + '/api/v1' + path, formData);
+      return invalidating(makeUpload(API_URL + '/api/v1' + path, formData));
     },
   };
 
@@ -199,7 +217,7 @@
   // through to a normal thrown error so the login page can show a clear message
   // instead of reloading (which looks like the page "refreshing" on bad login).
   function isAuthEndpoint(url) {
-    return /\/auth\/(login|refresh|password-reset)/.test(url || '');
+    return /\/auth\/(login|refresh|password-reset|mfa)/.test(url || '');
   }
 
   function parseBody(res) {

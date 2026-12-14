@@ -335,6 +335,8 @@ class SetPasswordRequest(BaseModel):
 class UpdateUserRequest(BaseModel):
     role: Optional[str] = None
     status: Optional[str] = None   # active | suspended
+    first_name: Optional[str] = None
+    last_name: Optional[str] = None
 
 
 def _leave_sms_queue(db: Session, user: User) -> None:
@@ -376,6 +378,8 @@ def list_users(
                 "role": u.role,
                 "status": u.status,
                 "avatar_url": resolve_avatar_url(u),
+                # Two-step sign-in (super_admin only, app/auth/mfa.py): on = set up.
+                "mfa_on": bool(u.mfa_enabled_at and u.mfa_secret_enc),
             }
             for u in users
         ],
@@ -470,6 +474,30 @@ def set_user_password(
     return {"id": str(user.id), "status": "password_updated"}
 
 
+@router.post("/users/{user_id}/mfa-reset")
+def reset_user_mfa(
+    user_id: UUID,
+    db: Session = Depends(get_db),
+    tenant_id: str = Depends(get_tenant_id),
+    current_user: User = Depends(require_role("super_admin", "dev")),
+):
+    """Lost phone: turn this person's two-step off; they scan a new QR code at their
+    next sign-in. Their open sessions keep working (sign them out separately)."""
+    from app.auth import mfa
+    from app.core.audit import log_audit_event
+
+    user = db.query(User).filter(
+        User.id == user_id, User.tenant_id == tenant_id, User.deleted_at.is_(None)
+    ).first()
+    if not user or (user.role == "dev" and current_user.role != "dev"):
+        raise HTTPException(status_code=404, detail="User not found")
+    mfa.reset(user)
+    db.commit()
+    log_audit_event(tenant_id=str(tenant_id), user_id=str(current_user.id), action="mfa_reset",
+                    resource_type="user", resource_id=str(user.id), details={"email": user.email})
+    return {"id": str(user.id), "status": "mfa_reset"}
+
+
 @router.patch("/users/{user_id}")
 def update_user(
     user_id: UUID,
@@ -478,7 +506,7 @@ def update_user(
     tenant_id: str = Depends(get_tenant_id),
     current_user: User = Depends(require_role(*ADMIN_OR_HEAD)),
 ):
-    """Update a user's role and/or status (admin only)."""
+    """Update a user's name, role and/or status (admin only)."""
     user = db.query(User).filter(
         User.id == user_id, User.tenant_id == tenant_id, User.deleted_at.is_(None)
     ).first()
@@ -487,6 +515,21 @@ def update_user(
     _ensure_can_manage(current_user, user)
     if str(user.id) == str(current_user.id) and (request.role or request.status):
         raise HTTPException(status_code=409, detail="You cannot change your own role or status")
+
+    # Name: the first name is required (users.first_name is NOT NULL); the last
+    # name may be blank. Allowed on your own account too.
+    if request.first_name is not None:
+        first = " ".join(request.first_name.split())
+        if not first:
+            raise HTTPException(status_code=422, detail="First name is required")
+        if len(first) > 100:
+            raise HTTPException(status_code=422, detail="First name is too long (100 max)")
+        user.first_name = first
+    if request.last_name is not None:
+        last = " ".join(request.last_name.split())
+        if len(last) > 100:
+            raise HTTPException(status_code=422, detail="Last name is too long (100 max)")
+        user.last_name = last
 
     if request.role is not None:
         role = request.role.strip()
@@ -510,7 +553,8 @@ def update_user(
 
     db.commit()
     db.refresh(user)
-    return {"id": str(user.id), "role": user.role, "status": user.status}
+    return {"id": str(user.id), "role": user.role, "status": user.status,
+            "first_name": user.first_name, "last_name": user.last_name}
 
 
 @router.delete("/users/{user_id}", status_code=204)

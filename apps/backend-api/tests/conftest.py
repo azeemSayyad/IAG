@@ -13,6 +13,9 @@ import os
 # The tests fake Telnyx's calling functions; pin the calling switch (carrier.py)
 # to Telnyx so the code under test reaches those fakes.
 os.environ.setdefault("CALLING_PROVIDER", "telnyx")
+# Tests mint super_admin tokens directly; two-step sign-in has its own tests
+# (tests/unit/test_super_admin_mfa.py), which switch it back on.
+os.environ.setdefault("SUPER_ADMIN_MFA", "false")
 
 import pytest
 from unittest.mock import MagicMock, patch

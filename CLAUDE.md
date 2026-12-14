@@ -262,6 +262,26 @@ keep working). Free Zoom ends at 40 min. **2026-12-14:** the meeting window live
 themselves; recordings are added by hand to Training. Tests: `tests/unit/test_meetings.py`,
 `.localpreview/verify-meetings.mjs` (against :8000, serve.py has no WebSockets).
 
+## Two-step sign-in for super_admin — `app/auth/mfa.py` (2026-12-14, migration 101)
+
+super_admin only (not dev / head / agents): password, then a 6-digit authenticator-app code (TOTP,
+no SMS). `/auth/login` answers `mfa_required` + a 5-min ticket (+ QR / key on first use);
+`POST /auth/mfa/verify` gives the tokens, marked `"mfa": true` — a super_admin token without it is
+refused everywhere (`security.signed_out`). First code = on + 8 one-time backup codes; a code works
+once; 5 wrong = password again. Lost phone: backup code, Settings → Users → **Reset 2-step**
+(`POST /admin/users/{id}/mfa-reset`, super_admin + dev), or `scripts/reset_mfa.py <email>`.
+Always on in production; `SUPER_ADMIN_MFA=false` turns it off elsewhere (tests/conftest does) —
+local scripts that sign in as admin@local.test need it. Tests: `tests/unit/test_super_admin_mfa.py`.
+
+## Contacts — `app/contacts/`, page `pages/Contacts.tsx` (2026-12-14, migration 100)
+
+Two tabs. **People** = phone book (admin-class); Edit / Delete always visible (iPad has no hover).
+**Websites & passwords** (`components/SiteLogins.tsx`, `/contacts/logins`, super_admin + dev ONLY):
+name, link, username, password, notes. Password stored encrypted (`site_logins.password_enc`,
+`security.encryption`), never in the list — only `GET /contacts/logins/{id}/password`, audited
+(`reveal_password`); audit rows never hold the password. Edit with a blank password = kept.
+Tests: `tests/unit/test_site_logins.py`.
+
 ## Agents — `app/agents_admin/`, page `pages/Agents.tsx` (Stan, 2026-12-06, migration 087)
 
 super_admin (+ dev) sees every active user but himself (legacy roles "(legacy)"): **right now** (always live)

@@ -1,7 +1,7 @@
 import uuid
 from datetime import datetime, timezone
 
-from sqlalchemy import Column, String, Integer, DateTime, ForeignKey, Text
+from sqlalchemy import BigInteger, Column, String, Integer, DateTime, ForeignKey, Text
 from sqlalchemy.dialects.postgresql import UUID, JSON
 from sqlalchemy.orm import relationship
 
@@ -25,6 +25,13 @@ class User(Base):
     # An admin signed them out of the portal (migration 097): every token issued
     # before this is refused (core.security.signed_out).
     signed_out_at = Column(DateTime(timezone=True), nullable=True)
+    # Two-step sign-in for super_admin (migration 101, app/auth/mfa.py).
+    mfa_secret_enc = Column(Text, nullable=True)
+    mfa_enabled_at = Column(DateTime(timezone=True), nullable=True)
+    mfa_last_step = Column(BigInteger, nullable=True)
+    mfa_backup_codes = Column(JSON, nullable=True)
+    mfa_failed = Column(Integer, nullable=True)
+    mfa_reset_at = Column(DateTime(timezone=True), nullable=True)
     created_at = Column(DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc))
     updated_at = Column(DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
     preferences = Column(JSON, nullable=True, default=dict)

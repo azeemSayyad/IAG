@@ -17,6 +17,7 @@ from app.models.compliance import (
     DealApprovalLog,
 )
 from app.models.contact import Contact
+from app.models.site_login import SiteLogin
 from app.models.expense import (
     AgentRate,
     AgentSaleRate,
@@ -85,6 +86,7 @@ __all__ = [
     "AgentRate",
     "AgentSaleRate",
     "Contact",
+    "SiteLogin",
     "HireeOnboarding",
     "OnboardingDocument",
     "ApplicantMessage",

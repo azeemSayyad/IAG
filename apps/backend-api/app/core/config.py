@@ -38,6 +38,9 @@ class Settings(BaseSettings):
     JWT_ALGORITHM: str = "HS256"
     JWT_ACCESS_TOKEN_EXPIRE_MINUTES: int = 30
     JWT_REFRESH_TOKEN_EXPIRE_DAYS: int = 7
+    # Two-step sign-in (authenticator app) for super_admin accounts (app/auth/mfa.py).
+    # Off only for the test suite (tests/conftest.py) and local scripts that sign in.
+    SUPER_ADMIN_MFA: bool = True
 
     # Legacy provider metadata
     TWILIO_ACCOUNT_SID: str = ""

@@ -12,7 +12,7 @@
 <script src="/app-gate.js?v=2" defer></script>
 <script src="brand.js?v=2"></script>
 <script src="i18n-dict.js?v=2"></script>
-<script src="prefs-extras.js?v=46"></script>
+<script src="prefs-extras.js?v=47"></script>
 <link rel="preconnect" href="https://fonts.googleapis.com"/>
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin/>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet"/>
@@ -349,6 +349,33 @@ form.has-failed .forgot{display:inline-block;opacity:1;transform:translateY(0)}
   .orb{animation:none}
   .login-card{animation:none}
 }
+
+/* === Two-step sign-in (super_admin): code screen, QR set-up, backup codes === */
+#mfaForm{display:none;flex-direction:column;gap:18px}
+.mfa-on #loginForm{display:none}
+.mfa-on #mfaForm{display:flex}
+.mfa-text{font-size:14px;line-height:1.5;color:var(--text)}
+.mfa-qr{display:flex;justify-content:center}
+.mfa-qr svg{width:180px;height:180px;border-radius:10px;border:1px solid var(--border)}
+.mfa-key{font-size:12.5px;color:var(--text-muted);text-align:center;line-height:1.6}
+.mfa-key code{font-family:ui-monospace,Menlo,monospace;font-size:13px;color:var(--text-strong);letter-spacing:.06em;user-select:all;word-break:break-all}
+.mfa-keyrow{display:inline-flex;align-items:center;gap:8px}
+.mfa-keycopy{display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;padding:0;border:1px solid var(--border);border-radius:7px;background:rgba(255,255,255,.7);color:var(--text-muted);cursor:pointer;flex-shrink:0}
+.mfa-keycopy:hover{border-color:var(--accent);color:var(--accent)}
+.mfa-keycopy svg{width:15px;height:15px}
+.mfa-keycopy.copied{border-color:var(--success);color:var(--success)}
+#mfaCode{text-align:center;font-size:20px;letter-spacing:.3em;font-family:ui-monospace,Menlo,monospace}
+.mfa-hint{font-size:12.5px;color:var(--text-muted);line-height:1.5}
+.mfa-back{background:none;border:0;color:var(--text-muted);font:inherit;font-size:13px;cursor:pointer;align-self:center}
+.mfa-back:hover{color:var(--accent)}
+.mfa-codes{display:grid;grid-template-columns:1fr 1fr;gap:8px;padding:14px;border:1px solid var(--border);border-radius:10px;background:rgba(255,255,255,.6)}
+.mfa-codes code{font-family:ui-monospace,Menlo,monospace;font-size:14px;color:var(--text-strong);text-align:center}
+#mfaCodesBox{display:none}
+.mfa-saved #mfaCodesBox{display:flex;flex-direction:column;gap:14px}
+.mfa-saved #mfaEntry{display:none}
+#mfaEntry{display:flex;flex-direction:column;gap:18px}
+.mfa-copy{background:none;border:1px solid var(--border);border-radius:8px;padding:8px 12px;font:inherit;font-size:13px;cursor:pointer;color:var(--text)}
+.mfa-copy:hover{border-color:var(--accent);color:var(--accent)}
 </style>
   <script src="services/error-boundary.js?v=31"></script>
 </head>
@@ -405,6 +432,38 @@ form.has-failed .forgot{display:inline-block;opacity:1;transform:translateY(0)}
     </button>
   </form>
 
+  <!-- Two-step sign-in (super_admin only, backend app/auth/mfa.py). -->
+  <form id="mfaForm" novalidate>
+    <div class="login-banner" id="mfaBanner" role="alert" aria-live="assertive">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 8v4"/><path d="M12 16h.01"/></svg>
+      <span id="mfaBannerMsg"></span>
+    </div>
+    <div id="mfaEntry">
+      <div id="mfaSetup" style="display:none;flex-direction:column;gap:14px">
+        <p class="mfa-text">Admin accounts need a second step. Open an authenticator app on your phone (Google Authenticator, Microsoft Authenticator or Authy), add an account and scan this code.</p>
+        <div class="mfa-qr" id="mfaQr"></div>
+        <div class="mfa-key">Can't scan? Type this key in the app instead:<br/><span class="mfa-keyrow"><code id="mfaKey"></code><button type="button" class="mfa-keycopy" id="mfaKeyCopy" title="Copy key" aria-label="Copy key"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg></button></span></div>
+      </div>
+      <p class="mfa-text" id="mfaAsk">Enter the 6-digit code from your authenticator app.</p>
+      <div class="field">
+        <label class="label" for="mfaCode">Code</label>
+        <input class="input" type="text" id="mfaCode" inputmode="numeric" autocomplete="one-time-code" maxlength="12" placeholder="123456" required/>
+      </div>
+      <p class="mfa-hint" id="mfaBackupHint">Lost your phone? Type one of your backup codes instead.</p>
+      <button class="btn-primary" id="mfaBtn" type="submit">
+        <span class="spinner" aria-hidden="true"></span>
+        <span class="btn-label" id="mfaBtnLabel">Verify</span>
+      </button>
+      <button class="mfa-back" id="mfaBack" type="button">&larr; Back to sign in</button>
+    </div>
+    <div id="mfaCodesBox">
+      <p class="mfa-text"><b>Two-step sign-in is on.</b> Save these backup codes somewhere safe (not on your phone). Each one signs you in once if you lose your phone. They won't be shown again.</p>
+      <div class="mfa-codes" id="mfaCodes"></div>
+      <button class="mfa-copy" id="mfaCopy" type="button">Copy codes</button>
+      <button class="btn-primary" id="mfaDone" type="button"><span class="btn-label">I saved them &mdash; continue</span></button>
+    </div>
+  </form>
+
   <!-- "Create agent login" pointed at careers.getquotedtoday.com — the PREVIOUS
        operator's careers site. Removed rather than repointed: Insurance Alliance
        Group has no hiring/onboarding site wired up yet. Restore this block with
@@ -412,7 +471,7 @@ form.has-failed .forgot{display:inline-block;opacity:1;transform:translateY(0)}
 
 </div>
 
-<script src="services/api.js?v=11"></script>
+<script src="services/api.js?v=13"></script>
 <script>
 (function(){
   const form = document.getElementById('loginForm');
@@ -511,18 +570,9 @@ form.has-failed .forgot{display:inline-block;opacity:1;transform:translateY(0)}
         else localStorage.removeItem('ebRememberedEmail');
       } catch (_) {}
 
-      // Store JWT tokens
-      localStorage.setItem('access_token', data.access_token);
-      localStorage.setItem('refresh_token', data.refresh_token);
-
-      // Fetch user profile to get role
-      const user = await window.__ebAPI.get('/auth/me');
-      const role = user.role || 'agent';
-      localStorage.setItem('ebRole', role);
-
-      // Redirect based on role
-      const dest = role === 'agent' ? 'appointments.html' : 'ask-the-brain.html';
-      window.location.href = dest;
+      // super_admin: the code screen comes next (no tokens yet).
+      if (data && data.mfa_required) { showMfa(data); setLoading(false); return; }
+      await finishSignIn(data);
     } catch (err) {
       var status = err && err.status;
       var msg;
@@ -536,6 +586,127 @@ form.has-failed .forgot{display:inline-block;opacity:1;transform:translateY(0)}
       form.classList.add('has-failed');
       setLoading(false);
     }
+  });
+
+  async function finishSignIn(data){
+    // Store JWT tokens
+    localStorage.setItem('access_token', data.access_token);
+    localStorage.setItem('refresh_token', data.refresh_token);
+
+    // Fetch user profile to get role
+    const user = await window.__ebAPI.get('/auth/me');
+    const role = user.role || 'agent';
+    localStorage.setItem('ebRole', role);
+
+    // Redirect based on role
+    const dest = role === 'agent' ? 'appointments.html' : 'ask-the-brain.html';
+    window.location.href = dest;
+  }
+
+  // ---- Two-step sign-in (super_admin) ----
+  const card = document.querySelector('.login-card');
+  const mfaForm = document.getElementById('mfaForm');
+  const mfaCode = document.getElementById('mfaCode');
+  const mfaBtn = document.getElementById('mfaBtn');
+  const mfaBtnLabel = document.getElementById('mfaBtnLabel');
+  const mfaBanner = document.getElementById('mfaBanner');
+  const mfaBannerMsg = document.getElementById('mfaBannerMsg');
+  const loginTitle = document.querySelector('.login-title');
+  const loginSub = document.querySelector('.login-sub');
+  let mfaTicket = null, mfaDoneData = null;
+
+  function mfaError(msg){ mfaBannerMsg.textContent = msg; mfaBanner.classList.add('show'); }
+  function mfaLoading(on){ mfaBtn.classList.toggle('loading', on); mfaBtn.disabled = on; mfaBtnLabel.textContent = on ? 'Checking...' : 'Verify'; }
+
+  function showMfa(data){
+    mfaTicket = data.mfa_token;
+    const setup = !!data.mfa_setup;
+    loginTitle.textContent = setup ? 'Set up two-step sign-in' : 'Two-step sign-in';
+    loginSub.textContent = setup ? 'One time only, takes a minute.' : 'One more step to keep admin accounts safe.';
+    document.getElementById('mfaSetup').style.display = setup ? 'flex' : 'none';
+    document.getElementById('mfaAsk').textContent = setup
+      ? 'Then type the 6-digit code the app shows.'
+      : 'Enter the 6-digit code from your authenticator app.';
+    document.getElementById('mfaBackupHint').style.display = setup ? 'none' : '';
+    if (setup) {
+      document.getElementById('mfaQr').innerHTML = data.mfa_qr_svg || '';   // server-made SVG
+      document.getElementById('mfaKey').textContent = (data.mfa_secret || '').replace(/(.{4})/g, '$1 ').trim();
+    }
+    mfaBanner.classList.remove('show');
+    mfaCode.value = '';
+    card.classList.add('mfa-on');
+    mfaForm.classList.remove('mfa-saved');
+    setTimeout(function(){ mfaCode.focus(); }, 50);
+  }
+
+  function backToPassword(msg){
+    card.classList.remove('mfa-on');
+    loginTitle.textContent = 'Welcome back';
+    loginSub.textContent = 'Sign in to continue to your workspace.';
+    mfaTicket = null;
+    password.value = ''; syncRevealState();
+    if (msg) showBanner(msg);
+    password.focus();
+  }
+
+  document.getElementById('mfaBack').addEventListener('click', function(){ backToPassword(); });
+
+  mfaForm.addEventListener('submit', async (e)=>{
+    e.preventDefault();
+    const code = (mfaCode.value || '').trim();
+    if (!code) { mfaError('Type the code from your app.'); return; }
+    mfaBanner.classList.remove('show');
+    mfaLoading(true);
+    try {
+      const data = await window.__ebAPI.post('/auth/mfa/verify', { mfa_token: mfaTicket, code: code });
+      if (data.backup_codes && data.backup_codes.length) {
+        mfaDoneData = data;
+        document.getElementById('mfaCodes').innerHTML = data.backup_codes
+          .map(function(c){ return '<code>' + c.replace(/[^a-z0-9-]/gi, '') + '</code>'; }).join('');
+        loginTitle.textContent = 'Save your backup codes';
+        loginSub.textContent = '';
+        mfaForm.classList.add('mfa-saved');
+        mfaLoading(false);
+        return;
+      }
+      await finishSignIn(data);
+    } catch (err) {
+      mfaLoading(false);
+      const st = err && err.status;
+      if (st === 401) { backToPassword((err && err.message) || 'This sign-in expired. Enter your password again.'); return; }
+      if (st === 400) mfaError((err && err.message) || "That code didn't work.");
+      else if (st === 429) mfaError('Too many attempts. Please wait a moment and try again.');
+      else mfaError('Unable to check the code. Check your connection and try again.');
+      mfaCode.select();
+    }
+  });
+
+  // Copy the set-up key (spaces are only for reading; apps accept it without them).
+  const keyCopy = document.getElementById('mfaKeyCopy');
+  const keyCopyIcon = keyCopy.innerHTML;
+  keyCopy.addEventListener('click', function(){
+    const key = (document.getElementById('mfaKey').textContent || '').replace(/\s+/g, '');
+    (navigator.clipboard ? navigator.clipboard.writeText(key) : Promise.reject())
+      .then(function(){
+        keyCopy.classList.add('copied'); keyCopy.title = 'Copied';
+        keyCopy.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>';
+        setTimeout(function(){ keyCopy.classList.remove('copied'); keyCopy.title = 'Copy key'; keyCopy.innerHTML = keyCopyIcon; }, 1800);
+      })
+      .catch(function(){
+        const r = document.createRange(); r.selectNodeContents(document.getElementById('mfaKey'));
+        const sel = window.getSelection(); sel.removeAllRanges(); sel.addRange(r);
+      });
+  });
+
+  document.getElementById('mfaCopy').addEventListener('click', function(){
+    const txt = (mfaDoneData && mfaDoneData.backup_codes || []).join('\n');
+    const b = this;
+    (navigator.clipboard ? navigator.clipboard.writeText(txt) : Promise.reject())
+      .then(function(){ b.textContent = 'Copied'; })
+      .catch(function(){ b.textContent = 'Select the codes above and copy them'; });
+  });
+  document.getElementById('mfaDone').addEventListener('click', function(){
+    if (mfaDoneData) finishSignIn(mfaDoneData).catch(function(){ mfaError('Unable to sign in. Try again.'); });
   });
 
   forgotLink.addEventListener('click', async (e)=>{
