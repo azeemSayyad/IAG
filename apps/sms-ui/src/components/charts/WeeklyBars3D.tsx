@@ -38,7 +38,8 @@ export default function WeeklyBars3D({ data, height = 220 }: Props) {
       ctx.clearRect(0, 0, w, h);
       const pL = 34, pR = 8, pT = 22, pB = 30;
       const cw = w - pL - pR, ch = h - pT - pB;
-      const mx = Math.max(...totals, 1) * 1.25;
+      // Whole-number axis: top rounded up to a multiple of 4 so the 5 labels never repeat (was 1,1,1,0,0).
+      const mx = Math.max(4, Math.ceil((Math.max(...totals, 1) * 1.25) / 4) * 4);
       const slot = cw / Math.max(totals.length, 1);
       const bw = Math.min(slot * 0.5, 40);
 

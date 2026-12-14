@@ -159,6 +159,12 @@ celery_app.conf.update(
         },
         # Engage Cloud texting: replies + delivery reports (no webhook — their
         # LIST_SMS allows 1 call/minute). No-op until ENGAGE_SMS_* are set.
+        # Agent work time (Sales Dashboard): who is signed in, once a minute.
+        "agent-worktime-sample": {
+            "task": "workers.tasks.sms.agent_worktime_sample",
+            "schedule": 60.0,
+            "options": {"expires": 55},
+        },
         "engage-sms-poll": {
             "task": "workers.tasks.sms.engage_sms_poll",
             "schedule": 60.0,

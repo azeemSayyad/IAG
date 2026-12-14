@@ -3,6 +3,7 @@ import { api } from "../lib/api";
 import { JEWEL_MID, agentColor } from "../components/charts/jewel";
 import DealsByAgentDonut from "../components/charts/DealsByAgentDonut";
 import WeeklyBars3D from "../components/charts/WeeklyBars3D";
+import TeamActivity from "../components/TeamActivity";
 
 /* ── Types (mirror /api/v1/sales-dashboard/overview) ─────────────────────── */
 type AgentRow = { agent_name: string; deals: number; members: number };
@@ -89,6 +90,14 @@ function presetRange(key: PresetKey): { from: string; to: string } {
   }
 }
 
+// Daily Snapshot window: the last 7 days (today included). It was "this week",
+// which on a Monday was today only, and the chart padded Thu–Sun with empty bars
+// it never loaded, so real sales from those days didn't show.
+function last7(): { from: string; to: string } {
+  const t = todayET();
+  return { from: shiftISO(t, -6), to: t };
+}
+
 function Panel({ title, sub, children, right }: { title: string; sub?: string; children: ReactNode; right?: ReactNode }) {
   return (
     <div className="glass rounded-2xl p-4">
@@ -114,7 +123,8 @@ export default function SalesDashboard() {
   // filter, so the past days always show real data (not just the selected day).
   const [snapOv, setSnapOv] = useState<Overview | null>(null);
   // Collapsible "Deals by agent + Carrier Mix" breakdown inside the Sales Mix container.
-  const [breakdownOpen, setBreakdownOpen] = useState(false);
+  // Deals by agent + Carrier Mix are always shown (owner, 2026-12-14: no collapse).
+  const breakdownOpen = true;
   const [preset, setPreset] = useState<PresetKey>("today");
   const [from, setFrom] = useState(() => presetRange("today").from);
   const [to, setTo] = useState(() => presetRange("today").to);
@@ -174,7 +184,7 @@ export default function SalesDashboard() {
   // follows the selected date range.
   useEffect(() => {
     const loadSnap = () => {
-      const r = preset === "custom" ? { from, to } : presetRange("this_week");
+      const r = preset === "custom" ? { from, to } : last7();
       const qs = new URLSearchParams({ from: r.from, to: r.to, _: String(Date.now()) });
       api<Overview>(`/sales-dashboard/overview?${qs.toString()}`).then(setSnapOv).catch(() => {});
     };
@@ -205,7 +215,7 @@ export default function SalesDashboard() {
     : snapGran === "week" ? "Weekly Snapshot"
     : "Daily Snapshot";
   // The snapshot's own range (this week, or the custom range).
-  const snapRange = preset === "custom" ? { from, to } : presetRange("this_week");
+  const snapRange = preset === "custom" ? { from, to } : last7();
   const snapSub =
     "Deals · " + (snapRange.from === snapRange.to ? prettyDate(snapRange.from) : `${prettyDate(snapRange.from)} → ${prettyDate(snapRange.to)}`);
 
@@ -310,23 +320,19 @@ export default function SalesDashboard() {
         </div>
       </div>
 
+      {/* Team activity: work time, calls, sales (owner, 2026-12-14) */}
+      <TeamActivity from={from} to={to} />
+
       {/* Grid */}
       <div className="grid grid-cols-1 gap-4">
           {/* Combined container: Sales Mix on top, then Deals by agent (left) + Carrier Mix (right) */}
           <div className="glass rounded-2xl p-4">
-            {/* Sales Mix header + breakdown toggle (secondary outlined CTA) */}
+            {/* Sales Mix header */}
             <div className="flex items-start justify-between gap-3">
               <div>
                 <h3 className="text-base font-bold text-ink">Sales Mix</h3>
                 <p className="text-xs text-ink-muted">Deals by product</p>
               </div>
-              <button type="button" onClick={() => setBreakdownOpen((o) => !o)}
-                className="inline-flex items-center gap-2 rounded-lg border border-accent/40 px-4 py-2 text-xs font-bold text-accent shadow-sm transition hover:bg-accent/10"
-                aria-expanded={breakdownOpen}>
-                View deals by agent · carrier mix
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2.4} strokeLinecap="round" strokeLinejoin="round"
-                  className={`h-4 w-4 transition-transform duration-300 ${breakdownOpen ? "rotate-180" : ""}`}><path d="m6 9 6 6 6-6" /></svg>
-              </button>
             </div>
             {/* Sales Mix product bars */}
             <div className="mt-5 flex flex-col gap-4">

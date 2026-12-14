@@ -8,8 +8,7 @@
 <link rel="apple-touch-icon" href="assets/apple-touch-icon.png"/>
 <script src="brand.js?v=2"></script>
 <script src="i18n-dict.js?v=2"></script>
-<script src="prefs-extras.js?v=48"></script>
-<script src="coach.js" defer></script>
+<script src="prefs-extras.js?v=49"></script>
 <link rel="preconnect" href="https://fonts.googleapis.com"/>
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin/>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet"/>
@@ -326,6 +325,71 @@ html[data-mode="dark"] .sb-brand-logo{background:#FFFFFF;border-radius:8px;paddi
   /* Dark-mode mapping for the category pill badges (prefs-extras covers the rest). */
   html[data-mode="dark"] .notif-cat{background:rgba(255,255,255,0.06)!important;color:var(--text-muted)!important;border-color:rgba(255,255,255,0.10)!important}
   </style>
+  <style>
+  /* ===== Notifications page refresh (owner, 2026-12-14) ===== */
+  .page-hdr{align-items:center;margin-bottom:16px}
+  .page-hdr h1{font-size:1.75rem;font-weight:700;letter-spacing:-0.02em}
+  .hdr-meta{display:flex;align-items:center;gap:10px;margin-top:8px;font-size:.8125rem}
+  .hdr-meta #pageScope{display:inline-flex;align-items:center;gap:10px}
+  .hdr-unread{display:inline-flex;align-items:center;height:24px;padding:0 10px;border-radius:999px;font-weight:700;font-size:.75rem;color:#fff;background:var(--accent);box-shadow:0 2px 8px rgba(var(--accent-rgb),.3)}
+  .hdr-clear{display:inline-flex;align-items:center;height:24px;padding:0 10px;border-radius:999px;font-weight:700;font-size:.75rem;color:#15803D;background:rgba(22,163,74,.12)}
+  .hdr-total{color:var(--text-muted);font-weight:500}
+  .page-hdr .bulk-btn{height:38px;padding:0 16px;border-radius:10px;box-shadow:0 1px 2px rgba(26,31,42,.05)}
+
+  .split > .card:not(.detail){height:auto;border-radius:18px}
+  .list-head{position:sticky;top:0;z-index:2;background:inherit;padding:14px 18px}
+  .tab{height:32px;padding:0 14px;font-size:.78rem}
+  .tab.tab-sale.active{background:#15803D;border-color:#15803D}
+  .tab.tab-sale:not(.active){color:#15803D;border-color:rgba(22,163,74,.35);background:rgba(22,163,74,.06)}
+  .notif-list{padding:6px 18px 18px;overflow:visible}
+
+  .notif-day{margin:14px 2px 8px;font-size:.6875rem;font-weight:800;letter-spacing:.1em;text-transform:uppercase;color:var(--text-faint)}
+  .notif{padding:14px 14px 14px 16px;border-radius:14px;margin-bottom:8px;gap:0;border:1px solid var(--border-soft);box-shadow:0 1px 2px rgba(26,31,42,.03);transition:transform 140ms var(--ease),box-shadow 140ms var(--ease),border-color 140ms var(--ease),background 140ms var(--ease)}
+  .notif:hover{transform:translateY(-1px);box-shadow:0 8px 22px rgba(26,31,42,.08)}
+  .notif-row1{grid-template-columns:auto 1fr auto;gap:14px;align-items:center}
+  .notif-icon{width:42px;height:42px;border-radius:12px}
+  .notif-icon svg{width:18px;height:18px}
+  .notif.unread .notif-icon{background:rgba(var(--accent-rgb),.10);border-color:rgba(var(--accent-rgb),.20);color:var(--accent)}
+  .notif-title{font-size:.9375rem}
+  .notif-desc{margin-top:1px}
+  .notif-row2{display:flex;align-items:center;gap:8px;margin-top:8px;flex-wrap:wrap}
+  .notif-row2 .notif-ts{padding:0;font-size:.72rem}
+  .notif-cat{height:20px;font-size:.6rem}
+  .notif-go{width:34px;height:34px;border-radius:10px;border:1px solid var(--border-soft);background:transparent;color:var(--text-faint);display:inline-flex;align-items:center;justify-content:center;cursor:pointer;transition:all 140ms var(--ease)}
+  .notif-go svg{width:16px;height:16px}
+  .notif:hover .notif-go{color:var(--accent);border-color:rgba(var(--accent-rgb),.35);background:rgba(var(--accent-rgb),.06)}
+
+  /* Sale rows — always green, brighter while unread */
+  .notif.sale{background:linear-gradient(100deg,rgba(22,163,74,.10),rgba(22,163,74,.02) 60%),#fff;border-color:rgba(22,163,74,.30)}
+  .notif.sale::before{content:'';position:absolute;left:0;top:12px;bottom:12px;width:4px;border-radius:0 4px 4px 0;background:#16A34A}
+  .notif.sale .notif-icon{background:linear-gradient(135deg,#16A34A,#4ADE80);border:none;color:#fff;box-shadow:0 6px 14px rgba(22,163,74,.30)}
+  .notif.sale .notif-title{color:#14532D}
+  .notif.sale.unread{border-color:rgba(22,163,74,.55);box-shadow:0 0 0 3px rgba(22,163,74,.12),0 8px 22px rgba(22,163,74,.12)}
+  .notif.sale:hover .notif-go{color:#15803D;border-color:rgba(22,163,74,.4);background:rgba(22,163,74,.08)}
+  .notif-cat.sale{background:rgba(22,163,74,.14);border-color:rgba(22,163,74,.3);color:#15803D;font-weight:800}
+  .detail-head .notif-icon.sale{background:linear-gradient(135deg,#16A34A,#4ADE80);border:none;color:#fff}
+
+  .notif-empty{padding:56px 20px;text-align:center}
+  .notif-empty .ne-ic{font-size:30px;opacity:.6}
+  .notif-empty .ne-t{margin-top:8px;font-weight:700;color:var(--text-strong)}
+  .notif-empty .ne-s{margin-top:4px;font-size:.8125rem;color:var(--text-muted)}
+  .detail-foot a.na-btn{text-decoration:none;display:inline-flex;align-items:center}
+
+  @media (max-width:820px){
+    .page-hdr{flex-wrap:nowrap}
+    .page-hdr .bulk-btn{align-self:center;height:34px;padding:0 12px}
+    .notif-list{padding:4px 10px 12px}
+    .notif-row2{flex-direction:row;align-items:center}
+    .notif-icon{width:36px;height:36px}
+    .notif-go{width:30px;height:30px}
+  }
+
+  html[data-mode="dark"] .notif.sale{background:linear-gradient(100deg,rgba(74,222,128,.14),rgba(74,222,128,.03) 60%),#161A22 !important;border-color:rgba(74,222,128,.35) !important}
+  html[data-mode="dark"] .notif.sale .notif-title{color:#BBF7D0}
+  html[data-mode="dark"] .notif-cat.sale{background:rgba(74,222,128,.14)!important;color:#4ADE80!important;border-color:rgba(74,222,128,.3)!important}
+  html[data-mode="dark"] .tab.tab-sale:not(.active){color:#4ADE80;background:rgba(74,222,128,.08);border-color:rgba(74,222,128,.3)}
+  html[data-mode="dark"] .hdr-clear{color:#4ADE80;background:rgba(74,222,128,.12)}
+  </style>
 </head>
 <body>
 
@@ -426,8 +490,11 @@ html[data-mode="dark"] .sb-brand-logo{background:#FFFFFF;border-radius:8px;paddi
   <div class="page-hdr">
     <div>
       <h1>Notifications</h1>
-      <div class="hdr-meta" style="font-size:.8125rem;color:var(--text-muted);margin-top:4px"><span id="pageScope"></span></div>
+      <div class="hdr-meta"><span id="pageScope"></span></div>
     </div>
+    <button class="bulk-btn" type="button" id="markAllRead">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="15" height="15"><path d="M18 6 7 17l-5-5"/><path d="m22 10-7.5 7.5L13 16"/></svg>
+      Mark all read</button>
   </div>
 
   <!-- Admin: announcements are sent from the Inbox drawer (all agents, everyone
@@ -449,13 +516,13 @@ html[data-mode="dark"] .sb-brand-logo{background:#FFFFFF;border-radius:8px;paddi
       <div class="list-head">
         <div class="tabs" id="tabs">
           <button class="tab active" data-tab="all" type="button">All <span class="tab-count" id="cnt-all">0</span></button>
+          <button class="tab tab-sale" data-tab="sale" type="button">💰 Sales <span class="tab-count" id="cnt-sale">0</span></button>
           <button class="tab" data-tab="compliance" type="button">Compliance <span class="tab-count" id="cnt-compliance">0</span></button>
           <button class="tab" data-tab="appointment" type="button">Appointments <span class="tab-count" id="cnt-appointment">0</span></button>
           <button class="tab" data-tab="coaching" type="button">Coaching <span class="tab-count" id="cnt-coaching">0</span></button>
           <button class="tab" data-tab="infrastructure" type="button">Infrastructure <span class="tab-count" id="cnt-infrastructure">0</span></button>
           <button class="tab" data-tab="anomaly" type="button">Anomalies <span class="tab-count" id="cnt-anomaly">0</span></button>
         </div>
-        <button class="bulk-btn" type="button" id="markAllRead">Mark all read</button>
       </div>
       <div class="notif-list" id="notifList"></div>
     </section>
@@ -475,7 +542,7 @@ html[data-mode="dark"] .sb-brand-logo{background:#FFFFFF;border-radius:8px;paddi
 </div>
 
 <!-- Floating AI Assistant -->
-<div class="fab-wrap">
+<div class="fab-wrap" style="display:none">
   <div class="fab-quote" id="fabQuote">Ask the brain</div>
   <button class="fab" id="fabAssistant" type="button" aria-label="AI Assistant — Ask">
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
@@ -540,8 +607,9 @@ html[data-mode="dark"] .sb-brand-logo{background:#FFFFFF;border-radius:8px;paddi
     coaching:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="7" r="4"/><path d="M3 21c0-3.5 3-6 6-6s6 2.5 6 6"/><path d="M16 3.5a4 4 0 0 1 0 7.5"/><path d="M22 21c0-3-2-5-5-5.5"/></svg>',
     infrastructure:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="6" rx="1.5"/><rect x="3" y="15" width="18" height="6" rx="1.5"/><circle cx="7" cy="6" r="1"/><circle cx="7" cy="18" r="1"/></svg>',
     anomaly:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h4l3-8 4 16 3-8h4"/></svg>',
+    sale:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v20"/><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/></svg>',
   };
-  const typeLabel = {ai:'AI Alert',compliance:'Compliance',appointment:'Appointment',coaching:'Coaching',infrastructure:'Infrastructure',anomaly:'Anomaly'};
+  const typeLabel = {ai:'AI Alert',compliance:'Compliance',appointment:'Appointment',coaching:'Coaching',infrastructure:'Infrastructure',anomaly:'Anomaly',sale:'Sale'};
 
   // Notifications — populated from real API
   var notifs = [];
@@ -565,27 +633,37 @@ html[data-mode="dark"] .sb-brand-logo{background:#FFFFFF;border-radius:8px;paddi
     const list = $('#notifList');
     const items = filterNotifs();
     if(items.length === 0){
-      list.innerHTML = `<div style="padding:40px 20px;text-align:center;color:var(--text-muted);font-size:.875rem">No notifications match this view.</div>`;
+      list.innerHTML = `<div class="notif-empty"><div class="ne-ic">🔔</div><div class="ne-t">Nothing here</div><div class="ne-s">${currentTab==='sale' ? 'New sales will show up here as soon as they are logged.' : 'You have no notifications in this view.'}</div></div>`;
       return;
     }
-    list.innerHTML = items.map(n=>`
-      <div class="notif ${n.unread?'unread':''} ${selectedId===n.id?'selected':''}" data-id="${n.id}">
+    const dayOf = t => { if(!t) return 'Earlier'; const d = new Date(t); d.setHours(0,0,0,0);
+      const today = new Date(); today.setHours(0,0,0,0);
+      const diff = Math.round((today - d) / 86400000);
+      return diff <= 0 ? 'Today' : diff === 1 ? 'Yesterday' : 'Earlier'; };
+    let lastDay = null;
+    list.innerHTML = items.map(n=>{
+      const day = dayOf(n._t);
+      const head = day !== lastDay ? `<div class="notif-day">${day}</div>` : '';
+      lastDay = day;
+      const showSev = n.sev === 'high' || n.sev === 'crit';
+      return head + `
+      <div class="notif ${n.type==='sale'?'sale':''} ${n.unread?'unread':''} ${selectedId===n.id?'selected':''}" data-id="${n.id}">
         <div class="notif-row1">
           <div class="notif-icon ${n.type}">${typeIcon[n.type]}</div>
           <div class="notif-body">
             <div class="notif-title">${n.title}</div>
             <div class="notif-desc">${n.desc}</div>
+            <div class="notif-row2">
+              ${n.type==='sale' ? '<span class="notif-cat sale">Sale</span>' : `<span class="notif-cat">${typeLabel[n.type]}</span>`}
+              ${showSev ? `<span class="sev-pill ${n.sev}"><span class="sp-dot"></span>${sevLabel(n.sev)}</span>` : ''}
+              <span class="notif-ts">${n.ts}</span>
+            </div>
           </div>
-          <div class="notif-ts">${n.ts}</div>
+          <button class="notif-go" type="button" data-act="details" data-id="${n.id}" aria-label="View details">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></svg>
+          </button>
         </div>
-        <div class="notif-row2">
-          <span class="sev-pill ${n.sev}"><span class="sp-dot"></span>${sevLabel(n.sev)}</span>
-          <span class="notif-cat">${typeLabel[n.type]}</span>
-          <div class="notif-actions">
-            <button class="na-btn primary" type="button" data-act="details" data-id="${n.id}">View Details</button>
-          </div>
-        </div>
-      </div>`).join('');
+      </div>`; }).join('');
     // Wire row clicks (click anywhere on card to view details)
     list.querySelectorAll('.notif').forEach(el=>{
       el.addEventListener('click', e=>{
@@ -625,7 +703,7 @@ html[data-mode="dark"] .sb-brand-logo{background:#FFFFFF;border-radius:8px;paddi
           <div class="detail-cap">${typeLabel[n.type]}</div>
           <div class="detail-title">${n.title}</div>
           <div class="detail-meta">
-            <span class="sev-pill ${n.sev}"><span class="sp-dot"></span>${sevLabel(n.sev)}</span>
+            ${(n.sev==='high'||n.sev==='crit') ? `<span class="sev-pill ${n.sev}"><span class="sp-dot"></span>${sevLabel(n.sev)}</span>` : ''}
             <span class="dm-ts">${n.tsAbs}</span>
           </div>
         </div>
@@ -634,7 +712,12 @@ html[data-mode="dark"] .sb-brand-logo{background:#FFFFFF;border-radius:8px;paddi
       <div class="detail-body">
         <div class="detail-text">${n.desc} ${detailExpand(n)}</div>
         ${n.resourceType === 'agent_state_license' ? `<div class="recommend" id="ebLicInfo"><div class="recommend-cap">License details</div><div class="recommend-text">Loading…</div></div>` : ''}
-        <div class="detail-meta-inline"><strong>Source:</strong> ${n.source} &nbsp;·&nbsp; <strong>Related:</strong> ${n.related}</div>
+        ${n.type==='sale' ? `<div class="detail-grid">
+          <div class="dg-tile"><div class="dg-k">Agent</div><div class="dg-v">${_esc((n.meta&&n.meta.agent_name)||'—')}</div></div>
+          <div class="dg-tile"><div class="dg-k">Customer</div><div class="dg-v">${_esc((n.meta&&n.meta.customer_name)||'—')}</div></div>
+          <div class="dg-tile"><div class="dg-k">Carrier</div><div class="dg-v">${_esc((n.meta&&n.meta.carrier)||'—')}</div></div>
+          <div class="dg-tile"><div class="dg-k">Logged</div><div class="dg-v">${n.tsAbs}</div></div>
+        </div>` : ''}
         ${n.rec ? `<div class="recommend"><div class="recommend-cap">Recommended action</div><div class="recommend-text">${n.rec}</div></div>` : ''}
       </div>
       <div class="detail-foot">${_footHtml(n)}</div>`;
@@ -648,10 +731,7 @@ html[data-mode="dark"] .sb-brand-logo{background:#FFFFFF;border-radius:8px;paddi
       if(reason===null) return;
       _reviewLicense(rjBtn.getAttribute('data-lic-reject'), 'reject', reason||'', rjBtn);
     });
-    detail.querySelectorAll('[data-detail-act]').forEach(b=>b.addEventListener('click', ()=>{
-      toast('Escalated to ops on-call','danger');
-      closeDetail();
-    }));
+    detail.querySelectorAll('[data-detail-close]').forEach(b=>b.addEventListener('click', closeDetail));
     const backBtn = detail.querySelector('#detailBack');
     if(backBtn) backBtn.addEventListener('click', closeDetail);
     const closeBtn = detail.querySelector('#detailClose');
@@ -707,7 +787,10 @@ html[data-mode="dark"] .sb-brand-logo{background:#FFFFFF;border-radius:8px;paddi
       return '<button class="na-btn danger" type="button" data-lic-reject="'+n.resourceId+'">Reject</button>'+
              '<button class="na-btn primary" type="button" data-lic-approve="'+n.resourceId+'">Approve</button>';
     }
-    return '<button class="na-btn danger" type="button" data-detail-act="escalate">Escalate</button>';
+    var close = '<button class="na-btn" type="button" data-detail-close>Close</button>';
+    if(n.type === 'sale') return close + '<a class="na-btn primary" href="all-deals.html">Open All Deals</a>';
+    if(n.link) return close + '<a class="na-btn primary" href="'+_esc(n.link)+'">Open</a>';
+    return close;
   }
   function _reviewLicense(licId, action, reason, btn){
     if(!licId) return;
@@ -753,9 +836,14 @@ html[data-mode="dark"] .sb-brand-logo{background:#FFFFFF;border-radius:8px;paddi
   }
 
   function recountTabs(){
-    const counts = {all:notifs.length, ai:0, compliance:0, appointment:0, coaching:0, infrastructure:0, anomaly:0};
-    notifs.forEach(n=>counts[n.type]++);
+    const counts = {all:notifs.length, ai:0, compliance:0, appointment:0, coaching:0, infrastructure:0, anomaly:0, sale:0};
+    notifs.forEach(n=>{ counts[n.type] = (counts[n.type]||0) + 1; });
     Object.entries(counts).forEach(([k,v])=>{ const el = $('#cnt-'+k); if(el) el.textContent = v; });
+    // Only tabs with something in them (plus All and the one that's open).
+    $$('#tabs .tab').forEach(t=>{
+      const k = t.dataset.tab;
+      t.style.display = (k === 'all' || k === currentTab || counts[k] > 0) ? '' : 'none';
+    });
   }
   function refreshStats(){
     const unread = notifs.filter(n=>n.unread).length;
@@ -765,7 +853,7 @@ html[data-mode="dark"] .sb-brand-logo{background:#FFFFFF;border-radius:8px;paddi
     if(nb){ nb.textContent = unread; nb.style.display = unread > 0 ? '' : 'none'; }
     // Append the REAL count to the scope label (no fabricated "4 unread").
     const ps = $('#pageScope');
-    if(ps){ ps.textContent = (ROLE_SCOPE[ROLE] || ROLE_SCOPE.admin) + ' · ' + notifs.length + ' alert' + (notifs.length===1?'':'s') + ' · ' + unread + ' unread'; }
+    if(ps){ ps.innerHTML = (unread ? '<span class="hdr-unread">' + unread + ' unread</span>' : '<span class="hdr-clear">All caught up</span>') + '<span class="hdr-total">' + notifs.length + ' notification' + (notifs.length===1?'':'s') + '</span>'; }
   }
 
   // Tabs
@@ -795,6 +883,7 @@ html[data-mode="dark"] .sb-brand-logo{background:#FFFFFF;border-radius:8px;paddi
   function _absTime(s){ return s ? new Date(s).toLocaleString('en-US',{month:'short',day:'numeric',year:'numeric',hour:'numeric',minute:'2-digit'}) : '—'; }
   function _tabType(rt){
     rt = (rt || '').toLowerCase();
+    if(rt === 'sale') return 'sale';
     return rt.indexOf('appoint') >= 0 ? 'appointment'
          : rt.indexOf('complian') >= 0 || rt.indexOf('licen') >= 0 ? 'compliance'
          : rt.indexOf('coach') >= 0 ? 'coaching'
@@ -833,6 +922,8 @@ html[data-mode="dark"] .sb-brand-logo{background:#FFFFFF;border-radius:8px;paddi
           agentId: (n.meta && n.meta.agent_id) || '',
           state: (n.meta && n.meta.state) || '',
           licReviewable: pending,
+          link: n.link || '',
+          meta: n.meta || {},
         };
       }));
     } catch(e){ console.warn('Failed to load notifications:', e); }

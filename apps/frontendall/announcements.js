@@ -216,7 +216,46 @@
     window.addEventListener("launchpad:realtime:inapp_message", function (ev) {
       var d = (ev && ev.detail) || {};
       if (d.kind === "announcement") check();
+      if (d.kind === "sale") saleToast(d);
     });
+  }
+
+  // ---- New sale pop-up (admins; the server only sends it to them) ----
+  // Bottom-right card, stacks, closes itself after 10 s; click opens Notifications.
+  var SALE_CSS =
+    "#saleToasts{position:fixed;right:18px;bottom:18px;z-index:2147483646;display:flex;flex-direction:column;gap:10px;" +
+      "font-family:Inter,system-ui,-apple-system,'Segoe UI',sans-serif}" +
+    "#saleToasts .st{display:flex;align-items:center;gap:12px;width:min(360px,calc(100vw - 36px));padding:14px 16px;border-radius:14px;" +
+      "background:#fff;border:1px solid rgba(22,163,74,.28);box-shadow:0 18px 40px rgba(15,23,42,.18);cursor:pointer;" +
+      "text-decoration:none;color:#0F172A;animation:stIn .35s cubic-bezier(.2,.9,.3,1.2)}" +
+    "#saleToasts .st-ic{flex:none;width:40px;height:40px;border-radius:12px;display:flex;align-items:center;justify-content:center;" +
+      "font-size:20px;background:linear-gradient(135deg,#16A34A,#4ADE80);box-shadow:0 6px 16px rgba(22,163,74,.35)}" +
+    "#saleToasts .st-k{font-size:.68rem;font-weight:800;letter-spacing:.1em;text-transform:uppercase;color:#15803D}" +
+    "#saleToasts .st-t{font-size:.92rem;font-weight:700;margin-top:1px}" +
+    "#saleToasts .st-s{font-size:.8rem;color:#64748B;margin-top:1px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:250px}" +
+    "#saleToasts .st-x{margin-left:auto;align-self:flex-start;border:none;background:none;color:#94A3B8;font-size:18px;line-height:1;cursor:pointer;padding:0 2px}" +
+    "html[data-mode='dark'] #saleToasts .st{background:#161A22;color:#EEF1F5;border-color:rgba(74,222,128,.3)}" +
+    "html[data-mode='dark'] #saleToasts .st-k{color:#4ADE80}" +
+    "@keyframes stIn{from{opacity:0;transform:translateY(12px) scale(.97)}to{opacity:1;transform:none}}";
+  function saleToast(d) {
+    if (!document.getElementById("saleStyle")) {
+      var st = document.createElement("style"); st.id = "saleStyle"; st.textContent = SALE_CSS;
+      (document.head || document.documentElement).appendChild(st);
+    }
+    var box = document.getElementById("saleToasts");
+    if (!box) { box = document.createElement("div"); box.id = "saleToasts"; document.body.appendChild(box); }
+    var el = document.createElement("a");
+    el.className = "st"; el.href = "/notifications.html";
+    el.innerHTML =
+      '<div class="st-ic">💰</div>' +
+      '<div style="min-width:0"><div class="st-k">New sale</div>' +
+        '<div class="st-t">' + esc(d.agent_name || "An agent") + '</div>' +
+        '<div class="st-s">' + esc(d.customer_name || "") + (d.carrier ? " · " + esc(d.carrier) : "") + '</div></div>' +
+      '<button class="st-x" type="button" aria-label="Close">×</button>';
+    el.querySelector(".st-x").addEventListener("click", function (e) { e.preventDefault(); e.stopPropagation(); el.remove(); });
+    box.appendChild(el);
+    while (box.children.length > 3) box.removeChild(box.firstChild);
+    setTimeout(function () { el.remove(); }, 10000);
   }
 
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", start);

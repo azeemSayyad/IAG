@@ -231,6 +231,23 @@ tick, every 10 min, production only — a local run never touches the live numbe
   answer -> bridged (agent hears the customer ~2 s after answer), back to own room, recording saved; the
   3-tries/24 h rule. Not verified: whisper/coach, inbound callers, Power Dialer, voicemail verdicts.
 
+## Sales Dashboard team activity (2026-12-14, migration 102)
+
+`components/TeamActivity.tsx` + `GET /sales-dashboard/activity` (`sales_dashboard/activity.py`): KPI tiles, time per
+agent (talking / finishing / break / waiting), dialer funnel, calls + sales by Eastern hour, scoreboard, day by day.
+Per-agent numbers = `agents_admin.service.stats` (same as the Agents page). **Work time** = `agent_work_sessions`,
+written once a minute by Celery beat `agent-worktime-sample` (`agents_admin/worktime.py`: status AVAILABLE / ON_CALL /
+AWAY = signed in; a 3-min gap starts a new stretch) — no history before it was deployed. "Sales" there = households;
+the header's Total Deals counts coverages. Daily Snapshot = last 7 days. Tests: `tests/unit/test_sales_activity.py`.
+
+## Sale alerts for admins (2026-12-14)
+
+A logged sale (`/compliance/deals/submit`) → `notifications.service.notify_sale_admins`: one `type="sale"`
+notification per active super_admin / tenant_admin / admin / head, not the person who logged it; a household
+(shared `application_id`) = ONE. Socket `notification` + `inapp_message` {kind:"sale"} to each → green "New sale"
+pop-up (`announcements.js`, both apps); Notifications page has a Sales tab and green sale rows.
+Tests: `tests/unit/test_sale_notifications.py`.
+
 ## Call recordings on sales — `app/compliance/call_recordings.py` (Stan, 2026-12-02)
 
 No recording upload on Log Sale (`add-deal.html`; the consent form is still required). Every call is

@@ -714,6 +714,26 @@ async def submit_deal(
     from app.compliance.call_recordings import attach_to_deal
     await run_in_threadpool(attach_to_deal, db, deal)
 
+    # Admins hear about every sale right away (owner, 2026-12-14): a 'sale'
+    # notification + a live nudge to their open pages. Never blocks the deal.
+    try:
+        from app.notifications.service import notify_sale_admins
+        from app.realtime.websocket import emit_to_user_room
+        agent = db.query(Agent).filter(Agent.id == agent_id).first()
+        agent_name = _agent_display_name(db, agent) if agent else "An agent"
+        uids = await run_in_threadpool(notify_sale_admins, db, tenant_id, deal,
+                                       agent_name=agent_name, exclude_user_id=str(current_user.id))
+        nudge = {"kind": "sale", "agent_name": agent_name,
+                 "customer_name": deal.customer_name or "", "carrier": deal.carrier or ""}
+        for uid in uids:
+            for ev in ("notification", "inapp_message"):
+                try:
+                    await emit_to_user_room(uid, ev, nudge)
+                except Exception:
+                    pass
+    except Exception:
+        db.rollback()
+
     # Capacity engine: logging a deal frees this agent for the next lead. Mark the
     # credited agent AVAILABLE and kick a drip so more CSV leads release to them
     # (runs in its own session off the event loop; best-effort; a no-op unless the

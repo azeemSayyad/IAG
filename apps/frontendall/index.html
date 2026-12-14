@@ -16,7 +16,12 @@
 // bar — was dropped on the login page even though they were still signed in.
 (function () {
   function toLogin() { location.replace('login.html'); }
-  function landing(role) { return role === 'agent' ? 'appointments.html' : 'ask-the-brain.html'; }
+  // First page: Lead Manager for agents, Sales Dashboard for admins (same rule as prefs-extras.js __ebHome).
+  function landing(role) {
+    if (role === 'agent') return '/sms/#/queue';
+    if (['admin','tenant_admin','super_admin','head','dev'].indexOf(role) !== -1) return '/sms/#/sales-dashboard';
+    return 'ask-the-brain.html';
+  }
   var token = null;
   try { token = localStorage.getItem('access_token'); } catch (e) {}
   if (!token || !window.__ebAPI) { toLogin(); return; }

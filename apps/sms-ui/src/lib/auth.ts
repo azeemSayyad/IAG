@@ -187,6 +187,10 @@ export function canSeeTraining(): boolean {
 // Where to send a user who lands on the SMS app root or a page they can't see.
 // Agents/dev get the queue; admin & manager-class get their only page (Manager).
 export function smsDefaultRoute(): string {
+  // First page (owner, 2026-12-14): Lead Manager for agents, Sales Dashboard for
+  // admins (Head Manager included). Same rule as prefs-extras.js __ebHome.
+  if (roleName() === "agent") return "/queue";
+  if (isAdminClass()) return "/sales-dashboard";
   return canSeeQueue() ? "/queue" : "/manager";
 }
 

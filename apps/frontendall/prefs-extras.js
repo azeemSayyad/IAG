@@ -31,9 +31,46 @@
   // announcements) on every portal page. One shared file, served at the root.
   if(!document.getElementById('annScript')){
     var _ann = document.createElement('script');
-    _ann.id = 'annScript'; _ann.src = '/announcements.js?v=4'; _ann.defer = true;
+    _ann.id = 'annScript'; _ann.src = '/announcements.js?v=5'; _ann.defer = true;
     (document.head || document.documentElement).appendChild(_ann);
   }
+
+  // ===== Sidebar + topbar trim (owner, 2026-12-14) =====
+  // Ask the Brain + DID Fleet are HIDDEN from the sidebar (pages and code kept —
+  // delete these two selectors to bring them back), the topbar search bar is
+  // hidden, and Notifications sits at the bottom of the sidebar nav. The logo
+  // goes to the role's first page: Sales Dashboard (admins), Lead Manager (agents).
+  // The /sms app does the same in PortalShell.tsx.
+  window.__ebHome = function(role){
+    role = role || localStorage.getItem('ebRole') || 'agent';
+    if(role === 'agent') return '/sms/#/queue';
+    if(['admin','tenant_admin','super_admin','head','dev'].indexOf(role) !== -1) return '/sms/#/sales-dashboard';
+    return 'ask-the-brain.html';
+  };
+  if(!document.getElementById('ebNavTrimCss')){
+    var _trim = document.createElement('style');
+    _trim.id = 'ebNavTrimCss';
+    _trim.textContent =
+      '.sidebar .sb-nav a[href$="ask-the-brain.html"],.sidebar a[href$="did-fleet.html"]{display:none !important}' +
+      '.topbar .search,.topbar .tb-search{display:none !important}' +
+      '.sidebar .sb-nav>a.eb-notif-bottom{margin-top:auto !important}';
+    (document.head || document.documentElement).appendChild(_trim);
+  }
+  function ebTrimNav(){
+    var brand = document.querySelector('.sidebar .sb-brand');
+    if(brand && /ask-the-brain\.html$/.test(brand.getAttribute('href') || '')) brand.setAttribute('href', window.__ebHome());
+    var nav = document.querySelector('.sidebar .sb-nav');
+    if(!nav) return;
+    var notif = nav.querySelector(':scope > a[href$="notifications.html"]');
+    if(!notif) return;
+    notif.classList.add('eb-notif-bottom');
+    var keepLast = function(){ if(nav.lastElementChild !== notif) nav.appendChild(notif); };
+    keepLast();
+    // Links injected later (other scripts) must not end up below it.
+    try { new MutationObserver(keepLast).observe(nav, { childList: true }); } catch(e) {}
+  }
+  if(document.readyState === 'loading') document.addEventListener('DOMContentLoaded', ebTrimNav);
+  else ebTrimNav();
 
   // Meeting reminder card (Google Meet), on every portal page.
   if(!document.getElementById('mtgScript')){

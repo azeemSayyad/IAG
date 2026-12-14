@@ -2,7 +2,7 @@ import { NavLink, Outlet } from "react-router-dom";
 import LiveMeeting from "./LiveMeeting";
 import { useEffect, useRef, useState } from "react";
 import { api } from "../lib/api";
-import { getRole, isAdmin, isAdminClass, isOwner, canSeePowerDialer, canSeeAgents, canSeeQueue, canSeeManager, canSeeMonitoring, canSeeTraining, logout } from "../lib/auth";
+import { getRole, isAdmin, isAdminClass, isOwner, smsDefaultRoute, canSeePowerDialer, canSeeAgents, canSeeQueue, canSeeManager, canSeeMonitoring, canSeeTraining, logout } from "../lib/auth";
 import { getSocket } from "../lib/socket";
 import { leadOfferedSound } from "../lib/sound";
 import LeadOfferOverlay from "./LeadOfferOverlay";
@@ -34,6 +34,13 @@ const PORTAL_LINKS: PortalLink[] = [
     hideRoles: ["agent", "lead", "manager", "head", "tenant_admin", "super_admin"] },
   { href: "/notifications.html", label: "Notifications", icon: "bell" },
 ];
+// Hidden from the sidebar (owner, 2026-12-14) — pages and code kept; flip to
+// true to bring a link back. prefs-extras.js hides the same two on portal pages.
+const SHOW_ASK_BRAIN = false;
+const SHOW_DID_FLEET = false;
+// Topbar search bar removed from view (owner, 2026-12-14).
+const SHOW_SEARCH = false;
+
 const WORKSPACE_LINKS: PortalLink[] = [
   // Order mirrors the portal's runtime nav order (prefs-extras.js
   // normalizeWorkspaceOrder) so the sidebar list matches the static pages and
@@ -331,7 +338,9 @@ export default function PortalShell() {
   const smsLinks = SMS_LINKS.filter((l) => l.show());
   // Per-role filter that mirrors the portal pages exactly.
   const showLink = (l: PortalLink) => !(l.hideRoles || []).includes(roleKey);
-  const portalLinks = PORTAL_LINKS.filter(showLink);
+  // Notifications is drawn last, at the bottom of the nav (owner, 2026-12-14).
+  const portalLinks = PORTAL_LINKS.filter((l) => showLink(l) && l.href !== "/notifications.html");
+  const notifLink = PORTAL_LINKS.find((l) => l.href === "/notifications.html");
   const workspaceLinks = WORKSPACE_LINKS.filter(showLink);
 
   // Reflect the collapse choice on <html data-sidebar> (the CSS keys off it) and
@@ -461,16 +470,18 @@ export default function PortalShell() {
   return (
     <>
       <aside className={`sidebar${navOpen ? " open" : ""}`}>
-        <a className="sb-brand" href="/dashboard.html">
+        <a className="sb-brand" href={`/sms/#${smsDefaultRoute()}`}>
           {/* Brand mark served from the site root — the same asset the static
               portal uses. Full lockup is unreadable at sidebar size. */}
           <img className="sb-brand-logo" src="/assets/logo-mark.png" alt="Insurance Alliance Group" />
         </a>
         <nav className="sb-nav">
-          <a className="sb-item sb-featured" href="/ask-the-brain.html">
-            <Icon name="brain" />
-            <span className="sb-tip">Ask the Brain</span>
-          </a>
+          {SHOW_ASK_BRAIN && (
+            <a className="sb-item sb-featured" href="/ask-the-brain.html">
+              <Icon name="brain" />
+              <span className="sb-tip">Ask the Brain</span>
+            </a>
+          )}
           {portalLinks.map((l) => (
             <a key={l.href} className="sb-item" href={l.href}>
               <Icon name={l.icon} />
@@ -524,7 +535,7 @@ export default function PortalShell() {
               {/* DID Fleet (admin-only) — static portal page (did-fleet.html), in the SMS
                   section under Sales Dashboard, mirroring its placement + admin gating so the
                   SPA sidebar stays consistent with the static one (error-boundary.js #sbSms). */}
-              {adminClass && (
+              {SHOW_DID_FLEET && adminClass && (
                 <a className="sb-item" href="/did-fleet.html" aria-label="DID Fleet">
                   <Icon name="broadcast" />
                   <span className="sb-tip">DID Fleet</span>
@@ -625,6 +636,12 @@ export default function PortalShell() {
               )}
             </div>
           </div>
+          {notifLink && showLink(notifLink) && (
+            <a className="sb-item" href={notifLink.href} style={{ marginTop: "auto" }}>
+              <Icon name={notifLink.icon} />
+              <span className="sb-tip">{notifLink.label}</span>
+            </a>
+          )}
         </nav>
         <div className="sb-bottom">
           <a className="sb-item" href="/settings.html" style={{flex: "0 1 auto"}}>
@@ -695,7 +712,7 @@ export default function PortalShell() {
             <path d="M3 6h18M3 12h18M3 18h18" />
           </svg>
         </button>
-        <div className="search">
+        {SHOW_SEARCH && <div className="search">
           <svg
             viewBox="0 0 24 24"
             fill="none"
@@ -708,7 +725,7 @@ export default function PortalShell() {
           </svg>
           <input placeholder="Search SMS leads, agents…" />
           <kbd className="flex-none rounded bg-black/5 px-1.5 py-0.5 text-[0.6875rem] font-semibold text-ink-muted">⌘K</kbd>
-        </div>
+        </div>}
         <div className="tb-right">
           <ModeToggle />
           <a className="icon-btn" href="/notifications.html" aria-label="Notifications">

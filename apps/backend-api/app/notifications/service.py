@@ -149,3 +149,55 @@ def notify_compliance_admins(
         )
     db.commit()
     return created
+
+
+# Who hears about a new sale (owner, 2026-12-14). Legacy admin roles included.
+SALE_ROLES = ("super_admin", "tenant_admin", "admin", "head")
+
+
+def notify_sale_admins(
+    db: Session,
+    tenant_id: str,
+    deal,
+    *,
+    agent_name: str,
+    exclude_user_id: Optional[str] = None,
+) -> List[str]:
+    """A sale was logged: one 'sale' notification per admin (not the person who
+    logged it). A household is logged as several deals sharing an
+    application_id; it gets ONE notification. Returns the user ids notified."""
+    key = deal.application_id or deal.id
+    users = (
+        db.query(User)
+        .filter(User.tenant_id == tenant_id, User.deleted_at.is_(None),
+                User.status == "active", User.role.in_(SALE_ROLES))
+        .all()
+    )
+    already = {
+        str(r[0]) for r in db.query(Notification.user_id).filter(
+            Notification.tenant_id == tenant_id, Notification.resource_type == "sale",
+            Notification.resource_id == key).all()
+    }
+    who = (deal.customer_name or "").strip() or "a customer"
+    carrier = (deal.carrier or "").strip()
+    out: List[str] = []
+    for u in users:
+        uid = str(u.id)
+        if uid == str(exclude_user_id or "") or uid in already:
+            continue
+        create_notification(
+            db, tenant_id, uid,
+            type="sale",
+            title=f"New sale: {agent_name}",
+            body=f"{who}" + (f" · {carrier}" if carrier else ""),
+            link="all-deals.html",
+            resource_type="sale",
+            resource_id=key,
+            meta={"deal_id": str(deal.id), "agent_name": agent_name,
+                  "customer_name": who, "carrier": carrier},
+            commit=False,
+        )
+        out.append(uid)
+    if out:
+        db.commit()
+    return out

@@ -492,6 +492,22 @@ def engage_sms_poll(self) -> Dict:
 
 
 @celery_app.task(
+    name="workers.tasks.sms.agent_worktime_sample",
+    bind=True,
+)
+def agent_worktime_sample(self) -> Dict:
+    """Agent work time for the Sales Dashboard (app/agents_admin/worktime.py):
+    once a minute, record who is signed in to Lead Manager / the dialer."""
+    from app.agents_admin import worktime
+
+    db = next(get_db())
+    try:
+        return {"working": worktime.sample(db)}
+    finally:
+        db.close()
+
+
+@celery_app.task(
     name="workers.tasks.sms.hs_campaign_tick",
     bind=True,
 )
