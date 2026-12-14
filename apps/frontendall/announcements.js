@@ -200,7 +200,9 @@
       inflight = false;
       if (showing) return;
       queue = (r && r.pending) || [];
-      showNext();
+      // Only when there is something to show: showNext() on an empty queue
+      // calls check() again, which looped nonstop and flooded the server.
+      if (queue.length) showNext();
     });
   }
 

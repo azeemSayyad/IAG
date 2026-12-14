@@ -13,9 +13,11 @@ the payload is only a nudge — the popup always re-reads /announcements/pending
 so the server stays the one judge of who sees what. announcements.js also polls
 every 30s, which covers anyone whose socket is down.
 """
+import asyncio
+import time
 from uuid import UUID
 
-from fastapi import APIRouter, Body, Depends, HTTPException
+from fastapi import APIRouter, Body, Depends, HTTPException, Request
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
@@ -233,7 +235,29 @@ def _pending_for(db: Session, tenant_id: str, user: User) -> list[Announcement]:
     return [a for a in anns if a.id not in acked and mine(a)]
 
 
-@router.get("/pending")
+# Brake for /pending (2026-12-14): an announcements.js bug re-asked in a tight loop
+# from every open tab (~30 requests/s) and used up the DB pool, so sign-in hung.
+# Tabs still running that old script are slowed here: a repeat ask from the same
+# session within PENDING_GAP_S waits (on the event loop, holding no DB connection)
+# until its turn. A route-level dependency, so FastAPI runs it before the user lookup.
+PENDING_GAP_S = 10.0
+_pending_seen: dict[str, float] = {}
+
+
+async def _pending_brake(request: Request) -> None:
+    key = request.headers.get("authorization") or (request.client.host if request.client else "")
+    now = time.monotonic()
+    if len(_pending_seen) > 20000:
+        for k in [k for k, t in _pending_seen.items() if t < now - 60]:
+            _pending_seen.pop(k, None)
+    slot = max(now, _pending_seen.get(key, 0.0) + PENDING_GAP_S) if key in _pending_seen else now
+    _pending_seen[key] = slot
+    wait = slot - now
+    if wait > 0:
+        await asyncio.sleep(min(wait, 30.0))
+
+
+@router.get("/pending", dependencies=[Depends(_pending_brake)])
 def pending(
     db: Session = Depends(get_db),
     tenant_id: str = Depends(get_tenant_id),
