@@ -83,6 +83,17 @@ app = FastAPI(
     version="1.0.0",
 )
 
+@app.on_event("startup")
+async def _more_worker_threads() -> None:
+    # Sync routes, DB-backed dependencies and static files all share anyio's
+    # thread pool (default 40). Under a burst (every tab reloading after a deploy)
+    # it filled while async routes held DB connections waiting for a thread, and
+    # the DB pool ran dry (2026-12-14 outage). More threads keeps them moving.
+    import anyio.to_thread
+
+    anyio.to_thread.current_default_thread_limiter().total_tokens = 100
+
+
 # CORS
 app.add_middleware(
     CORSMiddleware,

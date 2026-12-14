@@ -309,10 +309,30 @@ async def dialer_state(
     """The agent's line + live call (polled by the SPA). Also nudges the dialer
     at most every 2 s per tenant, so it keeps moving even without Celery beat."""
     now = time.monotonic()
-    if now - _last_tick.get(tenant_id, 0.0) >= 2.0:
+    if now - _last_tick.get(tenant_id, 0.0) >= 2.0 and tenant_id not in _tick_running:
         _last_tick[tenant_id] = now
-        await _flush(await _run(service.tick, db, tenant_id))
+        _tick_running.add(tenant_id)
+        try:
+            await _flush(await _run(_tick_own_session, tenant_id))
+        finally:
+            _tick_running.discard(tenant_id)
     return await _run(service.agent_state, db, tenant_id, str(user.id))
+
+
+# One poll-driven tick at a time per tenant (2026-12-14 outage: ticks started every
+# 2 s even while the last one still ran, each holding a DB connection). The tick
+# uses its own short session so it never keeps the request's connection busy.
+_tick_running: set[str] = set()
+
+
+def _tick_own_session(tenant_id: str) -> list[dict]:
+    from app.core.database import SessionLocal
+
+    db = SessionLocal()
+    try:
+        return service.tick(db, tenant_id)
+    finally:
+        db.close()
 
 
 @router.post("/voice/dialer/token")
