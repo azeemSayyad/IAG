@@ -482,6 +482,18 @@ export default function PortalShell() {
               <span className="sb-tip">Ask the Brain</span>
             </a>
           )}
+          {/* Sales Dashboard first in the sidebar (owner, 2026-12-14); admin-class only.
+              prefs-extras.js moves it to the top on the portal pages too. */}
+          {adminClass && (
+            <NavLink
+              to="/sales-dashboard"
+              className={({ isActive }) => `sb-item${isActive ? " active" : ""}`}
+              onClick={() => setNavOpen(false)}
+            >
+              <Icon name="chart" />
+              <span className="sb-tip">Sales Dashboard</span>
+            </NavLink>
+          )}
           {portalLinks.map((l) => (
             <a key={l.href} className="sb-item" href={l.href}>
               <Icon name={l.icon} />
@@ -520,18 +532,6 @@ export default function PortalShell() {
                   <span className="sb-tip">{l.label}</span>
                 </NavLink>
               ))}
-              {/* Sales Dashboard (admin-class, Head Manager included) is bundled into
-                  the SMS section, under SMS Manager. */}
-              {adminClass && (
-                <NavLink
-                  to="/sales-dashboard"
-                  className={({ isActive }) => `sb-item${isActive ? " active" : ""}`}
-                  onClick={() => setNavOpen(false)}
-                >
-                  <Icon name="chart" />
-                  <span className="sb-tip">Sales Dashboard</span>
-                </NavLink>
-              )}
               {/* DID Fleet (admin-only) — static portal page (did-fleet.html), in the SMS
                   section under Sales Dashboard, mirroring its placement + admin gating so the
                   SPA sidebar stays consistent with the static one (error-boundary.js #sbSms). */}

@@ -63,21 +63,22 @@ function Legend({ items }: { items: [string, string][] }) {
   );
 }
 
-export default function TeamActivity({ from, to }: { from: string; to: string }) {
+export default function TeamActivity({ from, to, onLoaded }: { from: string; to: string; onLoaded?: (key: string) => void }) {
   const [d, setD] = useState<Activity | null>(null);
   const [err, setErr] = useState(false);
 
   useEffect(() => {
+    let live = true;   // an answer for a range that's no longer selected is dropped
     const load = () => {
       const qs = new URLSearchParams({ from, to, _: String(Date.now()) });
       api<Activity>(`/sales-dashboard/activity?${qs.toString()}`)
-        .then((r) => { setD(r); setErr(false); })
-        .catch(() => setErr(true));
+        .then((r) => { if (!live) return; setD(r); setErr(false); onLoaded?.(`${from}|${to}`); })
+        .catch(() => { if (!live) return; setErr(true); onLoaded?.(`${from}|${to}`); });
     };
     load();
     const t = window.setInterval(load, 30_000);
-    return () => window.clearInterval(t);
-  }, [from, to]);
+    return () => { live = false; window.clearInterval(t); };
+  }, [from, to]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const t = d?.totals;
   const agents = d?.agents ?? [];
@@ -236,16 +237,46 @@ export default function TeamActivity({ from, to }: { from: string; to: string })
 
       {/* Per-day trend (ranges of a few days to ~2 months) */}
       {days && days.length > 1 && (
-        <Card title="Day by day" right={<Legend items={[[C.call, "Calls"], [C.sale, "Sales"]]} />}>
-          <div className="flex h-36 items-end gap-1">
-            {days.map((x) => (
-              <div key={x.date} className="flex h-full flex-1 flex-col items-center justify-end gap-1" title={`${x.date}: ${x.calls} calls, ${x.deals} sales`}>
-                {x.deals > 0 && <i className="h-2 w-2 rounded-full" style={{ background: C.sale, transform: `scale(${1 + x.deals / daySaleMax})` }} />}
-                <div className="w-full rounded-t" style={{ height: `${(x.calls / dayMax) * 100}%`, minHeight: x.calls ? 3 : 0, background: C.call, opacity: 0.85 }} />
-                {days.length <= 16 && <span className="text-[9px] font-semibold text-ink-muted">{x.date.slice(5).replace("-", "/")}</span>}
+        <Card title="Sales and calls per day">
+          {/* Two rows on the same dates: sales (green, above) and calls (purple, below). Numbers on every bar. */}
+          {(() => {
+            const label = (iso: string) => iso.slice(5).replace("-", "/");
+            const every = days.length > 16 ? Math.ceil(days.length / 14) : 1;
+            const Row = ({ name, color, k, max, flip }: { name: string; color: string; k: "deals" | "calls"; max: number; flip?: boolean }) => (
+              <div className="grid items-stretch gap-3" style={{ gridTemplateColumns: "64px 1fr" }}>
+                <span className={`flex items-center gap-1.5 text-xs font-bold text-ink ${flip ? "" : ""}`}>
+                  <i className="h-2.5 w-2.5 rounded-sm" style={{ background: color }} />{name}
+                </span>
+                <div className={`flex h-20 gap-1 ${flip ? "items-start" : "items-end"}`}>
+                  {days.map((x) => (
+                    <div key={x.date} className={`flex h-full flex-1 flex-col items-center gap-0.5 ${flip ? "justify-start" : "justify-end"}`}
+                      title={`${x.date}: ${x.deals} sales, ${x.calls} calls`}>
+                      {!flip && x[k] > 0 && <span className="text-[10px] font-extrabold tabular-nums text-ink">{x[k]}</span>}
+                      <div className={`w-full ${flip ? "rounded-b" : "rounded-t"}`}
+                        style={{ height: `${(x[k] / max) * 80}%`, minHeight: x[k] ? 3 : 0, background: color }} />
+                      {flip && x[k] > 0 && <span className="text-[10px] font-extrabold tabular-nums text-ink">{x[k]}</span>}
+                    </div>
+                  ))}
+                </div>
               </div>
-            ))}
-          </div>
+            );
+            return (
+              <div className="flex flex-col">
+                <Row name="Sales" color={C.sale} k="deals" max={daySaleMax} />
+                <div className="grid gap-3 py-1" style={{ gridTemplateColumns: "64px 1fr" }}>
+                  <span />
+                  <div className="flex gap-1 border-y border-black/5 py-1">
+                    {days.map((x, i) => (
+                      <span key={x.date} className="flex-1 text-center text-[10px] font-semibold text-ink-muted">
+                        {i % every === 0 ? label(x.date) : ""}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+                <Row name="Calls" color={C.call} k="calls" max={dayMax} flip />
+              </div>
+            );
+          })()}
         </Card>
       )}
     </div>

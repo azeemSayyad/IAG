@@ -3,7 +3,8 @@
  * recordings, breaks). super_admin + dev. Listen: hear an agent at any time through their
  * open phone line — between calls (their own room) and during them (the server follows
  * them, app/voice_dialer/monitor.py). Agents are not told (owner's decision). */
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import FilterLoading from "../components/FilterLoading";
 import { api, authedFetch } from "../lib/api";
 import { getAccessToken } from "../lib/auth";
 import { getSocket } from "../lib/socket";
@@ -593,10 +594,15 @@ export default function Agents() {
     ? (period.from === period.to ? period.from : `${period.from} – ${period.to}`)
     : PERIODS.find(([k]) => k === period.period)?.[1] || "Today";
 
+  // Which period the numbers on screen are for: a new period shows the loader
+  // until its own answer arrives (a late answer for an older period is ignored).
+  const [loadedQs, setLoadedQs] = useState<string | null>(null);
+  const wantQs = useRef(qs);
+  wantQs.current = qs;
   const load = useCallback(() => {
     api<List>(`/agents-admin/agents?${qs}`)
-      .then((r) => { setList(r); setErr(""); })
-      .catch(() => setErr("Couldn't load agents. Trying again soon."));
+      .then((r) => { if (wantQs.current !== qs) return; setList(r); setLoadedQs(qs); setErr(""); })
+      .catch(() => { if (wantQs.current === qs) setErr("Couldn't load agents. Trying again soon."); });
   }, [qs]);
   useEffect(() => {
     load();
@@ -661,6 +667,7 @@ export default function Agents() {
         </div>
       )}
 
+      <FilterLoading show={!!list && loadedQs !== qs}>
       <section className="glass rounded-2xl p-4">
         <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap gap-1.5 text-xs">
@@ -755,6 +762,7 @@ export default function Agents() {
           </>
         )}
       </section>
+      </FilterLoading>
 
       <AgentDrawer userId={open} qs={qs} periodLabel={periodLabel} onClose={() => setOpen(null)} now={now} />
       <DocumentsDrawer who={docsFor} onClose={() => setDocsFor(null)} />

@@ -61,13 +61,21 @@
     if(brand && /ask-the-brain\.html$/.test(brand.getAttribute('href') || '')) brand.setAttribute('href', window.__ebHome());
     var nav = document.querySelector('.sidebar .sb-nav');
     if(!nav) return;
-    var notif = nav.querySelector(':scope > a[href$="notifications.html"]');
-    if(!notif) return;
-    notif.classList.add('eb-notif-bottom');
-    var keepLast = function(){ if(nav.lastElementChild !== notif) nav.appendChild(notif); };
-    keepLast();
-    // Links injected later (other scripts) must not end up below it.
-    try { new MutationObserver(keepLast).observe(nav, { childList: true }); } catch(e) {}
+    // Notifications last, Sales Dashboard (admins; injected by error-boundary.js
+    // into the Leads group) first. Re-checked whenever the sidebar changes, since
+    // other scripts add links later. Moving an element that's already in place is
+    // skipped, so the observer settles.
+    var place = function(){
+      var notif = nav.querySelector(':scope > a[href$="notifications.html"]');
+      if(notif){
+        notif.classList.add('eb-notif-bottom');
+        if(nav.lastElementChild !== notif) nav.appendChild(notif);
+      }
+      var sales = nav.querySelector('a[href$="#/sales-dashboard"]');
+      if(sales && nav.firstElementChild !== sales) nav.insertBefore(sales, nav.firstElementChild);
+    };
+    place();
+    try { new MutationObserver(place).observe(nav, { childList: true, subtree: true }); } catch(e) {}
   }
   if(document.readyState === 'loading') document.addEventListener('DOMContentLoaded', ebTrimNav);
   else ebTrimNav();

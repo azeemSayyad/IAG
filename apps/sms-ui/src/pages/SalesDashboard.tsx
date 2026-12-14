@@ -1,9 +1,10 @@
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { api } from "../lib/api";
 import { JEWEL_MID, agentColor } from "../components/charts/jewel";
 import DealsByAgentDonut from "../components/charts/DealsByAgentDonut";
 import WeeklyBars3D from "../components/charts/WeeklyBars3D";
 import TeamActivity from "../components/TeamActivity";
+import FilterLoading from "../components/FilterLoading";
 
 /* ── Types (mirror /api/v1/sales-dashboard/overview) ─────────────────────── */
 type AgentRow = { agent_name: string; deals: number; members: number };
@@ -98,6 +99,17 @@ function last7(): { from: string; to: string } {
   return { from: shiftISO(t, -6), to: t };
 }
 
+const RANGE_KEY = "ebSalesDashRange";
+function loadRange(): { preset: PresetKey; from: string; to: string } {
+  try {
+    const v = JSON.parse(localStorage.getItem(RANGE_KEY) || "null");
+    const ok = (x: unknown) => typeof x === "string" && /^\d{4}-\d{2}-\d{2}$/.test(x);
+    if (v && v.preset === "custom" && ok(v.from) && ok(v.to)) return { preset: "custom", from: v.from, to: v.to };
+    if (v && PRESETS.some((p) => p.key === v.preset)) return { preset: v.preset, ...presetRange(v.preset) };
+  } catch { /* bad value: fall back */ }
+  return { preset: "today", ...presetRange("today") };
+}
+
 function Panel({ title, sub, children, right }: { title: string; sub?: string; children: ReactNode; right?: ReactNode }) {
   return (
     <div className="glass rounded-2xl p-4">
@@ -125,9 +137,15 @@ export default function SalesDashboard() {
   // Collapsible "Deals by agent + Carrier Mix" breakdown inside the Sales Mix container.
   // Deals by agent + Carrier Mix are always shown (owner, 2026-12-14: no collapse).
   const breakdownOpen = true;
-  const [preset, setPreset] = useState<PresetKey>("today");
-  const [from, setFrom] = useState(() => presetRange("today").from);
-  const [to, setTo] = useState(() => presetRange("today").to);
+  // The chosen filter is remembered in this browser (owner, 2026-12-14). A preset is
+  // re-resolved on load ("Today" = today), a Custom range keeps its dates.
+  const [saved] = useState(loadRange);
+  const [preset, setPreset] = useState<PresetKey>(saved.preset);
+  const [from, setFrom] = useState(saved.from);
+  const [to, setTo] = useState(saved.to);
+  useEffect(() => {
+    try { localStorage.setItem(RANGE_KEY, JSON.stringify({ preset, from, to })); } catch { /* private mode */ }
+  }, [preset, from, to]);
   // Custom date popover (matches the All Deals / Leaderboard date picker).
   const [customOpen, setCustomOpen] = useState(false);
   const [cFrom, setCFrom] = useState(from);
@@ -139,19 +157,31 @@ export default function SalesDashboard() {
     if (key !== "custom") { const r = presetRange(key); setFrom(r.from); setTo(r.to); }
   };
 
+  // Range the data on screen belongs to; a new range shows the loader until both the
+  // overview and Team activity have answered for it (late answers for an old range are dropped).
+  const rangeKey = `${from}|${to}`;
+  const wantKey = useRef(rangeKey);
+  wantKey.current = rangeKey;
+  const [ovKey, setOvKey] = useState<string | null>(null);
+  const [actKey, setActKey] = useState<string | null>(null);
+  const filterLoading = ovKey !== rangeKey || actKey !== rangeKey;
+
   const load = useMemo(
     () => () => {
+      const key = `${from}|${to}`;
       const qs = new URLSearchParams();
       if (from) qs.set("from", from);
       if (to) qs.set("to", to);
       qs.set("_", String(Date.now()));
       api<Overview>(`/sales-dashboard/overview?${qs.toString()}`)
         .then((r) => {
+          if (wantKey.current !== key) return;
           setOv(r);
+          setOvKey(key);
           if (!from && r?.range?.from) setFrom(r.range.from);
           if (!to && r?.range?.to) setTo(r.range.to);
         })
-        .catch(() => { /* keep previous data */ });
+        .catch(() => { if (wantKey.current === key) setOvKey(key); /* keep previous data, stop the loader */ });
     },
     [from, to],
   );
@@ -320,8 +350,9 @@ export default function SalesDashboard() {
         </div>
       </div>
 
+      <FilterLoading show={filterLoading && ovKey !== null}>
       {/* Team activity: work time, calls, sales (owner, 2026-12-14) */}
-      <TeamActivity from={from} to={to} />
+      <TeamActivity from={from} to={to} onLoaded={setActKey} />
 
       {/* Grid */}
       <div className="grid grid-cols-1 gap-4">
@@ -389,6 +420,7 @@ export default function SalesDashboard() {
             <WeeklyBars3D data={weekData} />
           </Panel>
         </div>
+      </FilterLoading>
     </div>
   );
 }
