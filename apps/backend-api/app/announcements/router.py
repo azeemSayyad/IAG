@@ -56,6 +56,9 @@ def _active_users(db: Session, tenant_id: str):
 def _recipients(db: Session, tenant_id: str, ann: Announcement) -> list[User]:
     """Everyone this announcement is for. The sender never gets their own popup."""
     q = _active_users(db, tenant_id)
+    if ann.created_at is not None:
+        # Someone whose account was made after it was sent never gets it.
+        q = q.filter(User.created_at <= ann.created_at)
     if ann.created_by is not None:
         q = q.filter(User.id != ann.created_by)
     if ann.audience == "everyone":
@@ -200,23 +203,19 @@ def receipts(
     return {"received": received, "pending": pending_}
 
 
-@router.get("/pending")
-def pending(
-    db: Session = Depends(get_db),
-    tenant_id: str = Depends(get_tenant_id),
-    current_user: User = Depends(get_current_active_user),
-):
-    """The signed-in user's announcements still waiting for Received, oldest first."""
+def _pending_for(db: Session, tenant_id: str, user: User) -> list[Announcement]:
+    """The user's announcements still waiting for Received, oldest first.
+    Announcements sent before the user's account existed are never theirs."""
     acked = {r[0] for r in db.query(AnnouncementAck.announcement_id)
-             .filter(AnnouncementAck.user_id == current_user.id).all()}
+             .filter(AnnouncementAck.user_id == user.id).all()}
     picked = {r[0] for r in db.query(AnnouncementRecipient.announcement_id)
-              .filter(AnnouncementRecipient.user_id == current_user.id).all()}
-    my_agent = db.query(Agent.id).filter(Agent.user_id == current_user.id,
+              .filter(AnnouncementRecipient.user_id == user.id).all()}
+    my_agent = db.query(Agent.id).filter(Agent.user_id == user.id,
                                          Agent.tenant_id == tenant_id).scalar()
-    is_agent = (current_user.role or "").lower() == "agent"
+    is_agent = (user.role or "").lower() == "agent"
 
     def mine(a: Announcement) -> bool:
-        if a.created_by == current_user.id:
+        if a.created_by == user.id:
             return False
         if a.audience == "everyone":
             return True
@@ -226,14 +225,45 @@ def pending(
             return my_agent is not None and a.target_agent_id == my_agent
         return is_agent
 
-    anns = (db.query(Announcement)
-            .filter(Announcement.tenant_id == tenant_id, Announcement.active.is_(True))
-            .order_by(Announcement.created_at.asc()).all())
-    todo = [a for a in anns if a.id not in acked and mine(a)]
+    q = db.query(Announcement).filter(Announcement.tenant_id == tenant_id,
+                                      Announcement.active.is_(True))
+    if user.created_at is not None:
+        q = q.filter(Announcement.created_at >= user.created_at)
+    anns = q.order_by(Announcement.created_at.asc()).all()
+    return [a for a in anns if a.id not in acked and mine(a)]
+
+
+@router.get("/pending")
+def pending(
+    db: Session = Depends(get_db),
+    tenant_id: str = Depends(get_tenant_id),
+    current_user: User = Depends(get_current_active_user),
+):
+    """The signed-in user's announcements still waiting for Received, oldest first."""
+    todo = _pending_for(db, tenant_id, current_user)
     senders = {u.id: _name(u) for u in db.query(User).filter(
         User.id.in_({a.created_by for a in todo if a.created_by})).all()} if todo else {}
     return {"pending": [{"id": str(a.id), "body": a.body, "sender_name": senders.get(a.created_by, ""),
                          "created_at": a.created_at.isoformat()} for a in todo]}
+
+
+@router.post("/ack-all")
+def ack_all(
+    db: Session = Depends(get_db),
+    tenant_id: str = Depends(get_tenant_id),
+    current_user: User = Depends(get_current_active_user),
+):
+    """The recipient pressed Skip all: every pending announcement counts as received."""
+    todo = _pending_for(db, tenant_id, current_user)
+    for a in todo:
+        db.add(AnnouncementAck(announcement_id=a.id, user_id=current_user.id))
+    if todo:
+        try:
+            db.commit()
+        except Exception:
+            db.rollback()
+            raise HTTPException(status_code=409, detail="Try again")
+    return {"ok": True, "acked": len(todo)}
 
 
 @router.post("/{announcement_id}/ack")

@@ -2,8 +2,9 @@
  * Announcement popup (loaded on every portal page + the /sms app).
  *
  * While the signed-in user has an announcement they have not acknowledged, the
- * whole screen is blurred and blocked by a popup; one "Received" button acks it
- * (and shows the next, if any). The server decides who an announcement is for —
+ * whole screen is blurred and blocked by a popup; "Received" acks it and shows
+ * the next at once (saved in the background), "Skip all" acks every one left.
+ * Announcements sent before the user's account existed are never pending. The server decides who an announcement is for —
  * GET /announcements/pending — so this file only asks and renders.
  *
  * It appears within a second of being sent: the backend nudges every recipient
@@ -38,12 +39,14 @@
       .then(function (r) { return r.ok ? r.json() : null; })
       .catch(function () { return null; });
   }
-  function ackPost(id) {
-    return fetch(API + "/announcements/" + encodeURIComponent(id) + "/ack",
+  function post(path) {
+    return fetch(API + path,
       { method: "POST", headers: authHeaders({ "Content-Type": "application/json" }), body: "{}" })
       .then(function (r) { return r.ok; })
       .catch(function () { return false; });
   }
+  function ackPost(id) { return post("/announcements/" + encodeURIComponent(id) + "/ack"); }
+  function ackAllPost() { return post("/announcements/ack-all"); }
 
   function esc(s) { var d = document.createElement("div"); d.textContent = s == null ? "" : String(s); return d.innerHTML; }
   function ago(iso) {
@@ -86,6 +89,12 @@
     "#annOverlay .ann-btn:focus-visible{outline:3px solid rgba(var(--accent-rgb,37,99,235),.45);outline-offset:3px}" +
     "#annOverlay .ann-btn[disabled]{opacity:.55;cursor:default;transform:none}" +
     "#annOverlay .ann-btn svg{width:20px;height:20px}" +
+    "#annOverlay .ann-skip{display:block;margin:10px auto 0;padding:6px 12px;border:none;background:none;cursor:pointer;" +
+      "font:600 .875rem Inter,system-ui,sans-serif;color:#64748B;border-radius:8px}" +
+    "#annOverlay .ann-skip:hover{color:#0F172A;background:rgba(15,23,42,.05)}" +
+    "#annOverlay .ann-skip[disabled]{opacity:.55;cursor:default}" +
+    "html[data-mode='dark'] #annOverlay .ann-skip{color:#8B95A5}" +
+    "html[data-mode='dark'] #annOverlay .ann-skip:hover{color:#EEF1F5;background:rgba(255,255,255,.06)}" +
     "html[data-mode='dark'] #annOverlay{background:rgba(3,6,12,.62)}" +
     "html[data-mode='dark'] #annOverlay .ann-card{background:#161A22;border-color:rgba(255,255,255,.08);box-shadow:0 30px 80px rgba(0,0,0,.6)}" +
     "html[data-mode='dark'] #annOverlay .ann-top{background:linear-gradient(135deg,rgba(var(--accent-rgb,37,99,235),.22),rgba(255,255,255,0) 70%)}" +
@@ -108,17 +117,33 @@
   }
 
   var showing = false;
+  var queue = [];        // pending announcements, oldest first (from the server)
+  var done = {};         // ids answered in this tab (a slow poll can't bring them back)
+
+  function close() {
+    var el = document.getElementById("annOverlay"); if (el) el.remove();
+    showing = false;
+  }
+
+  function showNext() {
+    queue = queue.filter(function (a) { return !done[a.id]; });
+    if (!queue.length) { close(); check(); return; }   // anything new since?
+    render(queue[0], queue.length);
+  }
 
   function render(ann, total) {
-    if (document.getElementById("annOverlay")) return;
     ensureStyle();
+    var first = !document.getElementById("annOverlay");
+    if (!first) close();
     showing = true;
     var ov = document.createElement("div");
     ov.id = "annOverlay";
+    if (!first) ov.style.animation = "none";
     var from = ann.sender_name ? "From <b>" + esc(ann.sender_name) + "</b>" : "From your admin";
     var when = ago(ann.created_at);
     ov.innerHTML =
-      '<div class="ann-card" role="alertdialog" aria-modal="true" aria-labelledby="annKicker" aria-describedby="annText" tabindex="-1">' +
+      '<div class="ann-card" role="alertdialog" aria-modal="true" aria-labelledby="annKicker" aria-describedby="annText" tabindex="-1"' +
+        (first ? '' : ' style="animation:none"') + '>' +
         '<div class="ann-top">' +
           '<div class="ann-ic">' + ICON_MEGAPHONE + '</div>' +
           '<div><div class="ann-kicker" id="annKicker">Announcement</div>' +
@@ -126,23 +151,32 @@
           (total > 1 ? '<span class="ann-count">1 of ' + total + '</span>' : '') +
         '</div>' +
         '<div class="ann-body" id="annText">' + esc(ann.body) + '</div>' +
-        '<div class="ann-foot"><button id="annReceived" class="ann-btn" type="button" disabled>' +
-          ICON_CHECK + '<span>Received</span></button></div>' +
+        '<div class="ann-foot"><button id="annReceived" class="ann-btn" type="button"' + (first ? ' disabled' : '') + '>' +
+          ICON_CHECK + '<span>Received</span></button>' +
+          (total > 1 ? '<button id="annSkipAll" class="ann-skip" type="button">Skip all (' + total + ')</button>' : '') +
+        '</div>' +
       '</div>';
     document.body.appendChild(ov);
-    var card = ov.querySelector(".ann-card"), btn = ov.querySelector("#annReceived");
+    var card = ov.querySelector(".ann-card"), btn = ov.querySelector("#annReceived"),
+        skip = ov.querySelector("#annSkipAll");
     try { card.focus({ preventScroll: true }); } catch (e) {}
     // A short guard so an Enter/click already in flight (typing, a double-click
-    // on the page underneath) can't dismiss it before it has even been seen.
-    setTimeout(function () { btn.disabled = false; }, 700);
+    // on the page underneath) can't dismiss the FIRST one before it is seen.
+    if (first) setTimeout(function () { btn.disabled = false; }, 300);
     btn.addEventListener("click", function () {
       if (btn.disabled) return;
-      btn.disabled = true; btn.lastChild.textContent = "Saving…";
-      ackPost(ann.id).then(function (ok) {
-        if (!ok) { btn.disabled = false; btn.lastChild.textContent = "Received — try again"; return; }
-        var el = document.getElementById("annOverlay"); if (el) el.remove();
-        showing = false;
-        check();   // show the next one, if any
+      // Instant: move on now, save in the background. A failed save just
+      // brings it back on the next check.
+      done[ann.id] = true;
+      ackPost(ann.id).then(function (ok) { if (!ok) delete done[ann.id]; });
+      showNext();
+    });
+    if (skip) skip.addEventListener("click", function () {
+      var ids = queue.map(function (a) { return a.id; });
+      ids.forEach(function (id) { done[id] = true; });
+      close();
+      ackAllPost().then(function (ok) {
+        if (!ok) { ids.forEach(function (id) { delete done[id]; }); check(); }
       });
     });
   }
@@ -150,8 +184,12 @@
   // Keep keyboard focus inside the popup while it is up.
   document.addEventListener("keydown", function (e) {
     if (!showing || e.key !== "Tab") return;
-    var btn = document.getElementById("annReceived");
-    if (btn) { e.preventDefault(); btn.focus(); }
+    var btns = [document.getElementById("annReceived"), document.getElementById("annSkipAll")]
+      .filter(Boolean);
+    if (!btns.length) return;
+    e.preventDefault();
+    var i = btns.indexOf(document.activeElement);
+    btns[(i + (e.shiftKey ? -1 : 1) + btns.length) % btns.length].focus();
   }, true);
 
   var inflight = false;
@@ -160,8 +198,9 @@
     inflight = true;
     get("/announcements/pending").then(function (r) {
       inflight = false;
-      var list = (r && r.pending) || [];
-      if (list.length) render(list[0], list.length);
+      if (showing) return;
+      queue = (r && r.pending) || [];
+      showNext();
     });
   }
 
