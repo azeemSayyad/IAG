@@ -8,7 +8,7 @@ import { api } from "../lib/api";
 import { canSeeQueue, canSeeTraining } from "../lib/auth";
 import { getSocket } from "../lib/socket";
 import { Drawer, Field, drawerCtl } from "../components/Drawer";
-import ZoomRoom from "../components/ZoomRoom";
+import { joinMeeting, useLiveMeeting } from "../lib/liveMeeting";
 import DateTimePicker from "../components/DateTimePicker";
 import { useConfirm, type ConfirmOpts } from "../components/hs/ui";
 
@@ -103,8 +103,15 @@ export default function Meetings() {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => { const iv = window.setInterval(() => setNow(Date.now()), 30000); return () => window.clearInterval(iv); }, []);
   const [params, setParams] = useSearchParams();
-  const joining = params.get("join");
-  const leave = useCallback(() => setParams({}, { replace: true }), [setParams]);
+  // The meeting window lives in PortalShell (components/LiveMeeting.tsx) so it survives
+  // moving to other screens. ?join=<id> (reminder cards, links) just starts it.
+  const joining = useLiveMeeting();
+  const asked = params.get("join");
+  useEffect(() => {
+    if (!asked) return;
+    joinMeeting(asked);
+    setParams({}, { replace: true });
+  }, [asked, setParams]);
 
   const load = useCallback(() => {
     api<List>("/meetings")
@@ -173,7 +180,7 @@ export default function Meetings() {
 
   const join = (m: Meeting) => m.provider === "zoom"
     ? <button className={`${btnCls} px-4 py-2`} disabled={joining === m.id}
-              onClick={() => setParams({ join: m.id })}>{joining === m.id ? "In meeting" : "Join meeting"}</button>
+              onClick={() => joinMeeting(m.id)}>{joining === m.id ? "In meeting" : "Join meeting"}</button>
     : <a className={`${btnCls} px-4 py-2`} href={m.link} target="_blank" rel="noopener noreferrer">Join meeting</a>;
 
   const adminActions = (m: Meeting, light = false) => {
@@ -235,10 +242,10 @@ export default function Meetings() {
             <span className="rounded-full bg-white/15 px-2 py-0.5">👥 {invited(m)}</span>
           </div>
         </div>
-        <div className="flex flex-col items-end gap-2">
+        <div className="flex w-full flex-col items-stretch gap-2 sm:w-auto sm:items-end">
           {m.provider === "zoom" ? (
             <button className="rounded-xl bg-white px-5 py-2.5 text-sm font-extrabold text-accent shadow-md transition hover:scale-[1.03] disabled:opacity-60"
-                    disabled={joining === m.id} onClick={() => setParams({ join: m.id })}>
+                    disabled={joining === m.id} onClick={() => joinMeeting(m.id)}>
               {joining === m.id ? "You're in" : "Join now →"}
             </button>
           ) : (
@@ -339,7 +346,6 @@ export default function Meetings() {
         </div>
       )}
 
-      {joining && <ZoomRoom key={joining} meetingId={joining} onClose={leave} />}
 
       {live.map(liveCard)}
 

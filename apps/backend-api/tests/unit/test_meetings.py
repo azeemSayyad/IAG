@@ -36,6 +36,8 @@ def test_only_super_admin_manages():
         assert gated == (route.path not in open_gets or route.methods != {"GET"}), route.path
     with pytest.raises(HTTPException):
         r._require_owner(SimpleNamespace(role="agent"))
+    for role in ("super_admin", "head", "dev"):              # Head Manager manages too (2026-12-14)
+        assert r._require_owner(SimpleNamespace(role=role)).role == role
 
 
 @pytest.fixture
@@ -221,6 +223,9 @@ def test_zoom_meeting(e, fake_zoom):
     assert claims["appKey"] == "sdkkey" and claims["mn"] == "81234567890" and claims["role"] == 0
     guest = r.zoom_join(m.id, e.db, e.tid, e.boss, guest=True)   # our Zoom host is busy elsewhere
     assert guest["zak"] == "" and jwt.decode(guest["signature"], "sdksecret", algorithms=["HS256"])["role"] == 0
+    head = r.zoom_join(m.id, e.db, e.tid, e.user("head"))            # not invited, but a manager
+    assert head["zak"] == "zak-token"
+    assert e.listed(e.user("head"))["can_manage"]
     boss = r.zoom_join(m.id, e.db, e.tid, e.boss)
     assert boss["zak"] == "zak-token" and jwt.decode(boss["signature"], "sdksecret", algorithms=["HS256"])["role"] == 1
     with pytest.raises(HTTPException) as x:              # not invited

@@ -29,7 +29,10 @@ from app.realtime.websocket import emit_to_user_room
 
 router = APIRouter(prefix="/meetings", tags=["meetings"])
 
-_require_owner = require_role("super_admin")
+# Who manages meetings (create / edit / done / cancel, sees all, joins as host): super_admin
+# and the Head Manager (owner, 2026-12-14). dev passes every gate.
+MANAGERS = ("super_admin", "head")
+_require_owner = require_role(*MANAGERS)
 
 REMIND_BEFORE = timedelta(minutes=10)
 OVERRUN = timedelta(minutes=30)   # still joinable this long after the planned end
@@ -173,7 +176,7 @@ def list_meetings(db: Session = Depends(get_db), tenant_id: str = Depends(get_te
                   user: User = Depends(get_current_active_user)):
     """Invited users get theirs; super_admin gets all of them, with who is invited."""
     now = _now()
-    owner = user.role in ("super_admin", "dev")
+    owner = user.role in (*MANAGERS, "dev")
     q = (db.query(Meeting).filter(Meeting.tenant_id == tenant_id, Meeting.cancelled_at.is_(None))
          if owner else _mine(db, tenant_id, user))
     # Nothing that started over a day ago can still be open (max 8 h + OVERRUN).
@@ -328,7 +331,7 @@ def zoom_join(meeting_id: UUID, db: Session = Depends(get_db), tenant_id: str = 
     super_admin), only while it's open. A super_admin joins as host (ZAK) unless `guest`:
     our one Zoom host can run one meeting at a time, so when another is still going the page
     asks again with guest=1 and joins as a participant."""
-    owner = user.role in ("super_admin", "dev")
+    owner = user.role in (*MANAGERS, "dev")
     q = db.query(Meeting).filter(Meeting.id == meeting_id, Meeting.tenant_id == tenant_id,
                                  Meeting.cancelled_at.is_(None))
     m = (q if owner else _mine(db, tenant_id, user).filter(Meeting.id == meeting_id)).first()
@@ -349,4 +352,6 @@ def zoom_join(meeting_id: UUID, db: Session = Depends(get_db), tenant_id: str = 
         "meeting_number": m.zoom_meeting_id, "password": m.zoom_passcode or "",
         "user_name": _name(user), "user_email": user.email or "", "zak": zak,
         "title": m.title, "host": bool(zak),
+        # Zoom's own link: "Open in Zoom app" (the desktop app is smoother for big trainings).
+        "join_url": m.link if (m.link or "").startswith("https://") else "",
     }

@@ -36,7 +36,7 @@ http://127.0.0.1:5500/login.html (admin@local.test / Admin123!, agent@local.test
 | HealthSherpa Auth `/sms/#/healthsherpa` | everyone signed in (server scopes rows) |
 | └ its Text campaigns tab | super_admin, admin (tenant_admin/admin) and head manage; managers + the campaign's HealthSherpa agent can view |
 | Text campaigns, Expenses | super_admin (+ dev) |
-| Meetings `/sms/#/meetings` | everyone signed in (own invites); super_admin (+ dev) manages |
+| Meetings `/sms/#/meetings` | everyone signed in (own invites); super_admin + head (+ dev) manage (`router.MANAGERS`) |
 | Power Dialer `/sms/#/cold` | super_admin, head (+ dev) — `canSeePowerDialer` |
 | Agents `/sms/#/agents` | super_admin, head (+ dev) — `canSeeAgents` |
 
@@ -258,7 +258,7 @@ browser join (General app's Meeting SDK keys, `ZOOM_SDK_KEY/_SECRET`); `GET /mee
 people only, super_admin gets a ZAK = host. Page `components/ZoomRoom.tsx` (`#/meetings?join=<id>`, reminder card
 links there) loads SDK 6.10.5 from Zoom's CDN — NOT npm (it needs React 18, we run 19). No ZOOM_* keys = new meetings
 can't be created. The page offers ONLY Zoom (owner, 2026-12-12; the API still takes `provider: meet`, old Meet meetings
-keep working). Free Zoom ends at 40 min. Verified live 2026-12-11: create, join as host, leave, cancel deletes on Zoom. Agents go Offline
+keep working). Free Zoom ends at 40 min. **2026-12-14:** the meeting window lives in PortalShell (`components/LiveMeeting.tsx`, `lib/liveMeeting.ts`) so switching screens never leaves it (corner mini window); links to the old .html pages open in a new tab while in a meeting. Phones/tablets get an "Open in Zoom app" card first (browser = limited; iPad mic failed). A blue prompt shows until Zoom's 🎧 "Join Audio" is pressed. Do NOT add COOP/COEP (cross-origin isolation) headers: tried 2026-12-14, Zoom then dropped every call ~30 s after joining audio. One Zoom host = one meeting at a time ("Already has other meetings in progress"). Verified live 2026-12-11: create, join as host, leave, cancel deletes on Zoom. Agents go Offline
 themselves; recordings are added by hand to Training. Tests: `tests/unit/test_meetings.py`,
 `.localpreview/verify-meetings.mjs` (against :8000, serve.py has no WebSockets).
 

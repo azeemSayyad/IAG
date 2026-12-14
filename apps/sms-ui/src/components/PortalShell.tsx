@@ -1,4 +1,5 @@
 import { NavLink, Outlet } from "react-router-dom";
+import LiveMeeting from "./LiveMeeting";
 import { useEffect, useRef, useState } from "react";
 import { api } from "../lib/api";
 import { getRole, isAdmin, isAdminClass, isOwner, canSeePowerDialer, canSeeAgents, canSeeQueue, canSeeManager, canSeeMonitoring, canSeeTraining, logout } from "../lib/auth";
@@ -793,6 +794,9 @@ export default function PortalShell() {
       <main className="main">
         <Outlet />
       </main>
+
+      {/* The Zoom meeting this tab is in: stays on while moving between screens */}
+      <LiveMeeting />
 
       {/* Global blocking lead-offer modal — covers every SMS route */}
       <LeadOfferOverlay />
