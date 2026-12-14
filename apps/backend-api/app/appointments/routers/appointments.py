@@ -114,7 +114,7 @@ def _agent_for_user(db: Session, user: User) -> Agent | None:
 
 
 def _can_access_agent(current_user: User, agent_id: UUID, db: Session) -> bool:
-    if current_user.role in {"super_admin", "tenant_admin", "manager", "lead", "head", "admin"}:
+    if current_user.role in {"super_admin", "tenant_admin", "manager", "lead", "head", "admin", "dev"}:
         return True
     agent = _agent_for_user(db, current_user)
     return bool(agent and str(agent.id) == str(agent_id))

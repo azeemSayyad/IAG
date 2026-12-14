@@ -8,7 +8,7 @@
 <link rel="apple-touch-icon" href="assets/apple-touch-icon.png"/>
 <script src="brand.js?v=2"></script>
 <script src="i18n-dict.js?v=2"></script>
-<script src="prefs-extras.js?v=50"></script>
+<script src="prefs-extras.js?v=51"></script>
 <script src="coach.js" defer></script>
 <link rel="preconnect" href="https://fonts.googleapis.com"/>
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin/>
@@ -1601,8 +1601,8 @@ html[data-mode="dark"] .um-tag.mut{background:rgba(255,255,255,.08);color:#C9CFD
       </div>
       <div class="umh-actions">
         <button class="btn ghost" type="button" id="udReset">Reset password</button>
-        <!-- Two-step sign-in reset (lost phone): super_admin rows, seen by super_admin/dev. -->
-        <button class="btn ghost" type="button" id="udMfaReset" style="display:none" title="Lost phone: they scan a new QR code at their next sign-in">Reset 2-step</button>
+        <!-- Phone a super_admin's sign-in code is texted to (app/auth/mfa.py); super_admin/dev set it. -->
+        <button class="btn ghost" type="button" id="udPhone" style="display:none" title="Their sign-in code is texted to this number">Sign-in phone</button>
         <button class="btn confirm-danger" type="button" id="udRemove">Remove</button>
       </div>
       <button class="btn" type="button" id="udSheet">View as sheet</button>
@@ -3431,16 +3431,18 @@ html[data-mode="dark"] .um-tag.mut{background:rgba(255,255,255,.08);color:#C9CFD
       var name=fullName(u), ag=agentByUser[String(u.id)];
       dName.textContent=name;
       var isOwnerRow=(u.role==='super_admin');
+      var pp=u.personal_phone||'';
       dSub.innerHTML='<span class="em">'+esc(u.email||'')+'</span>'+statusTag(u.status)+'<span class="um-tag mut">'+esc(roleLabel(u.role))+'</span>'+
-        (isOwnerRow?'<span class="um-tag mut" title="Two-step sign-in (authenticator app code)">'+(u.mfa_on?'2-step on':'2-step not set up yet')+'</span>':'');
-      var dMfa=document.getElementById('udMfaReset');
-      if(dMfa){
+        (isOwnerRow?'<span class="um-tag mut" title="Their sign-in code is texted here">'+(pp?'Sign-in code to ••'+esc(pp.slice(-4)):'No sign-in phone — they can\'t sign in')+'</span>':'');
+      var dPhone=document.getElementById('udPhone');
+      if(dPhone){
         var myRole=''; try{ myRole=localStorage.getItem('ebRole')||''; }catch(_){}
-        dMfa.style.display=(isOwnerRow && u.mfa_on && (myRole==='super_admin'||myRole==='dev'))?'':'none';
-        dMfa.onclick=function(){
-          if(!confirm('Reset two-step sign-in for '+name+'?\n\nUse this when they lost their phone. They will scan a new QR code at their next sign-in.')) return;
-          window.__ebAPI.post('/admin/users/'+u.id+'/mfa-reset',{})
-            .then(function(){ toast('Two-step reset — they set it up again at their next sign-in','accent'); u.mfa_on=false; openDetail(u); })
+        dPhone.style.display=(isOwnerRow && (myRole==='super_admin'||myRole==='dev'))?'':'none';
+        dPhone.onclick=function(){
+          var v=prompt('Mobile number for '+name+'\'s sign-in code (US, e.g. +1 561 555 0123):', pp);
+          if(v===null) return;
+          window.__ebAPI.patch('/admin/users/'+u.id,{personal_phone:v})
+            .then(function(r){ u.personal_phone=(r&&r.personal_phone)||''; toast('Sign-in phone saved','accent'); openDetail(u); })
             .catch(function(e){ toast('Failed: '+((e&&e.message)||'error'),'danger'); });
         };
       }

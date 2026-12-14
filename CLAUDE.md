@@ -279,16 +279,23 @@ keep working). Free Zoom ends at 40 min. **2026-12-14:** the meeting window live
 themselves; recordings are added by hand to Training. Tests: `tests/unit/test_meetings.py`,
 `.localpreview/verify-meetings.mjs` (against :8000, serve.py has no WebSockets).
 
-## Two-step sign-in for super_admin — `app/auth/mfa.py` (2026-12-14, migration 101)
+## Second sign-in step — `app/auth/mfa.py` (2026-12-14, migrations 101 + 103)
 
-super_admin only (not dev / head / agents): password, then a 6-digit authenticator-app code (TOTP,
-no SMS). `/auth/login` answers `mfa_required` + a 5-min ticket (+ QR / key on first use);
-`POST /auth/mfa/verify` gives the tokens, marked `"mfa": true` — a super_admin token without it is
-refused everywhere (`security.signed_out`). First code = on + 8 one-time backup codes; a code works
-once; 5 wrong = password again. Lost phone: backup code, Settings → Users → **Reset 2-step**
-(`POST /admin/users/{id}/mfa-reset`, super_admin + dev), or `scripts/reset_mfa.py <email>`.
-Always on in production; `SUPER_ADMIN_MFA=false` turns it off elsewhere (tests/conftest does) —
-local scripts that sign in as admin@local.test need it. Tests: `tests/unit/test_super_admin_mfa.py`.
+**super_admin = texted code** (Stan: no app), **dev = authenticator app only** (our developer is outside the US —
+US texting can't reach him), everyone else password only. `/auth/login` answers `mfa_required` + `mfa_method`
+(sms|app) + a 30-min ticket; `POST /auth/mfa/verify` gives tokens marked `"mfa": true` — a super_admin / dev token
+without it is refused everywhere (`security.signed_out`). 5 wrong codes = password again.
+- **Texted code:** 6 digits, 10 min, once, to `users.preferences.personal_phone` (US only; Settings → Users →
+  **Sign-in phone**, super_admin/dev only for a super_admin; a profile save never changes it). Not re-texted within
+  30 s. Provider = Settings → Texting first, then the other (`mfa.send_code` — the ONE deliberate fallback; skips
+  Pause/cap/DNC). No phone / nobody could send = "contact the developer": `scripts/login_code.py <email>` prints the
+  waiting code (`--phone` sets the number). Stored encrypted (`mfa_code_enc`). Simulated sends log the code (non-prod).
+- **App (dev):** TOTP, QR at first sign-in (`mfa_secret_enc`, `mfa_enabled_at`, `mfa_last_step`), no backup codes;
+  lost phone = `scripts/login_code.py <email> --reset-app`.
+- Dev accounts are hidden from Settings → Users and the Agents page.
+Always on in production; `SUPER_ADMIN_MFA=false` turns both off elsewhere (tests/conftest does). The local `.env` has
+REAL texting keys — test a super_admin sign-in on an API started with blank TELNYX_* / ENGAGE_SMS_* vars.
+Tests: `tests/unit/test_super_admin_mfa.py`.
 
 ## Contacts — `app/contacts/`, page `pages/Contacts.tsx` (2026-12-14, migration 100)
 

@@ -69,7 +69,9 @@ def bounds(period: str, date_from: str | None, date_to: str | None):
 def _users(db: Session, tenant_id, viewer_id) -> list[User]:
     return (
         db.query(User)
-        .filter(User.tenant_id == tenant_id, active_user_clause(), User.id != viewer_id)
+        # Developer accounts (role dev) are never listed here — like Settings → Users.
+        .filter(User.tenant_id == tenant_id, active_user_clause(), User.id != viewer_id,
+                func.coalesce(User.role, "") != "dev")
         .order_by(func.lower(func.coalesce(User.first_name, User.email)), func.lower(func.coalesce(User.last_name, "")))
         .all()
     )

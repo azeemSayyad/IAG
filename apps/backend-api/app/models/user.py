@@ -25,11 +25,15 @@ class User(Base):
     # An admin signed them out of the portal (migration 097): every token issued
     # before this is refused (core.security.signed_out).
     signed_out_at = Column(DateTime(timezone=True), nullable=True)
-    # Two-step sign-in for super_admin (migration 101, app/auth/mfa.py).
+    # Second sign-in step (migrations 101 + 103, app/auth/mfa.py).
+    # dev: authenticator app — secret (encrypted), confirmed at, last 30 s step used.
     mfa_secret_enc = Column(Text, nullable=True)
     mfa_enabled_at = Column(DateTime(timezone=True), nullable=True)
     mfa_last_step = Column(BigInteger, nullable=True)
-    mfa_backup_codes = Column(JSON, nullable=True)
+    # super_admin: texted code.
+    mfa_code_enc = Column(Text, nullable=True)          # pending code, encrypted
+    mfa_code_expires_at = Column(DateTime(timezone=True), nullable=True)
+    mfa_code_sent_at = Column(DateTime(timezone=True), nullable=True)
     mfa_failed = Column(Integer, nullable=True)
     mfa_reset_at = Column(DateTime(timezone=True), nullable=True)
     created_at = Column(DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc))

@@ -38,7 +38,7 @@ _ROLE_LABELS = {
 
 # Only a super_admin may create / rename / re-member / delete a group. Everyone
 # else can read and reply in the groups they were put in.
-_GROUP_ADMIN_ROLES = ("super_admin",)
+_GROUP_ADMIN_ROLES = ("super_admin", "dev")
 
 
 class SendMessage(BaseModel):

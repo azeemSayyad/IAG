@@ -337,6 +337,7 @@ class UpdateUserRequest(BaseModel):
     status: Optional[str] = None   # active | suspended
     first_name: Optional[str] = None
     last_name: Optional[str] = None
+    personal_phone: Optional[str] = None   # "" clears; a super_admin's sign-in code goes here
 
 
 def _leave_sms_queue(db: Session, user: User) -> None:
@@ -378,8 +379,8 @@ def list_users(
                 "role": u.role,
                 "status": u.status,
                 "avatar_url": resolve_avatar_url(u),
-                # Two-step sign-in (super_admin only, app/auth/mfa.py): on = set up.
-                "mfa_on": bool(u.mfa_enabled_at and u.mfa_secret_enc),
+                # Where a super_admin's sign-in code is texted (app/auth/mfa.py).
+                "personal_phone": (u.preferences or {}).get("personal_phone") if isinstance(u.preferences, dict) else None,
             }
             for u in users
         ],
@@ -474,30 +475,6 @@ def set_user_password(
     return {"id": str(user.id), "status": "password_updated"}
 
 
-@router.post("/users/{user_id}/mfa-reset")
-def reset_user_mfa(
-    user_id: UUID,
-    db: Session = Depends(get_db),
-    tenant_id: str = Depends(get_tenant_id),
-    current_user: User = Depends(require_role("super_admin", "dev")),
-):
-    """Lost phone: turn this person's two-step off; they scan a new QR code at their
-    next sign-in. Their open sessions keep working (sign them out separately)."""
-    from app.auth import mfa
-    from app.core.audit import log_audit_event
-
-    user = db.query(User).filter(
-        User.id == user_id, User.tenant_id == tenant_id, User.deleted_at.is_(None)
-    ).first()
-    if not user or (user.role == "dev" and current_user.role != "dev"):
-        raise HTTPException(status_code=404, detail="User not found")
-    mfa.reset(user)
-    db.commit()
-    log_audit_event(tenant_id=str(tenant_id), user_id=str(current_user.id), action="mfa_reset",
-                    resource_type="user", resource_id=str(user.id), details={"email": user.email})
-    return {"id": str(user.id), "status": "mfa_reset"}
-
-
 @router.patch("/users/{user_id}")
 def update_user(
     user_id: UUID,
@@ -531,6 +508,28 @@ def update_user(
             raise HTTPException(status_code=422, detail="Last name is too long (100 max)")
         user.last_name = last
 
+    if request.personal_phone is not None:
+        # A super_admin's sign-in code is texted here (app/auth/mfa.py): only
+        # super_admin / dev may change THEIR number, and it is audited.
+        from app.core.audit import log_audit_event
+        from app.voice_dialer.replies import normalize_phone
+
+        if user.role == "super_admin" and current_user.role not in ("super_admin", "dev"):
+            raise HTTPException(status_code=403, detail="Only a Super Admin can change this phone")
+        raw = request.personal_phone.strip()
+        phone = normalize_phone(raw) if raw else ""
+        if raw and not phone:
+            raise HTTPException(status_code=422, detail="Enter a US mobile number, e.g. +1 561 555 0123")
+        prefs = dict(user.preferences) if isinstance(user.preferences, dict) else {}
+        if phone:
+            prefs["personal_phone"] = phone
+        else:
+            prefs.pop("personal_phone", None)
+        user.preferences = prefs
+        log_audit_event(tenant_id=str(tenant_id), user_id=str(current_user.id), action="set_personal_phone",
+                        resource_type="user", resource_id=str(user.id),
+                        details={"last4": phone[-4:] if phone else None})
+
     if request.role is not None:
         role = request.role.strip()
         if role not in _assignable_roles(current_user):
@@ -554,7 +553,9 @@ def update_user(
     db.commit()
     db.refresh(user)
     return {"id": str(user.id), "role": user.role, "status": user.status,
-            "first_name": user.first_name, "last_name": user.last_name}
+            "first_name": user.first_name, "last_name": user.last_name,
+            "personal_phone": (user.preferences or {}).get("personal_phone")
+            if isinstance(user.preferences, dict) else None}
 
 
 @router.delete("/users/{user_id}", status_code=204)

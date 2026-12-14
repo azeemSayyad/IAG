@@ -1580,7 +1580,7 @@
           if(!(window.__ebAPI && window.__ebAPI.get)){ if(cb) cb(); return; }
           var isAi = window.__ebIsAiActivity || function(){ return false; };
           var role=''; try{ role=localStorage.getItem('ebRole')||''; }catch(e){}
-          var canAudit = (role==='tenant_admin'||role==='super_admin'||role==='admin');
+          var canAudit = (role==='tenant_admin'||role==='super_admin'||role==='admin'||role==='dev');
           var pN = window.__ebAPI.get('/notifications', {page:1, size:20}).catch(function(){ return null; });
           var pA = canAudit ? window.__ebAPI.get('/audit', {page:1, size:20}).catch(function(){ return null; }) : Promise.resolve(null);
           Promise.all([pN, pA]).then(function(rs){
@@ -2023,7 +2023,7 @@
       try { role = localStorage.getItem('ebRole') || ''; } catch(_){}
       // Only admin-level roles can read the audit feed; for everyone else don't
       // call it (avoids a console 403) and just hide the badge.
-      var canAudit = (role === 'tenant_admin' || role === 'super_admin' || role === 'admin');
+      var canAudit = (role === 'tenant_admin' || role === 'super_admin' || role === 'admin' || role === 'dev');
       if(!window.__ebAPI || !canAudit){ badges.forEach(function(b){ b.style.display='none'; }); return; }
       // Honour a "mark all read" (from the bell or the notifications page):
       // anything at/older than that moment counts as read, so the sidebar badge

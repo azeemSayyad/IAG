@@ -38,9 +38,11 @@ from app.sms_queue.routers.manager import router as sms_manager_router
 from app.sms_queue.routers.queue import router as sms_queue_router
 from app.sms_queue.routers.pool import router as sms_pool_router
 from app.sales_dashboard.router import router as sales_dashboard_router
-# Hiree onboarding flow disabled — public (no-auth) endpoints removed from the
-# app. Re-enable by restoring this import and the include_router line below.
-# from app.onboarding.router import router as onboarding_router
+# Hiree onboarding flow disabled — its public (no-auth) endpoints (/submit, /upload,
+# /esign/*) stay out of the app. Only the signed-in /onboarding/admin/* routes are
+# mounted: Settings → Users saves a person's profile (phone, DOB, SSN…) through them.
+from fastapi import APIRouter
+from app.onboarding.router import router as onboarding_router
 from app.applicant_inbox.router import router as applicant_inbox_router
 from app.direct_messages.router import router as direct_messages_router
 from app.training.router import router as training_router
@@ -133,7 +135,11 @@ app.include_router(sms_manager_router, prefix="/api/v1")
 app.include_router(sms_queue_router, prefix="/api/v1")
 app.include_router(sms_pool_router, prefix="/api/v1")
 app.include_router(sales_dashboard_router, prefix="/api/v1")
-# app.include_router(onboarding_router, prefix="/api/v1")  # hiree onboarding disabled
+_onboarding_admin = APIRouter()
+_onboarding_admin.routes.extend(
+    r for r in onboarding_router.routes if getattr(r, "path", "").startswith("/onboarding/admin/")
+)
+app.include_router(_onboarding_admin, prefix="/api/v1")
 app.include_router(applicant_inbox_router, prefix="/api/v1")
 app.include_router(direct_messages_router, prefix="/api/v1")
 app.include_router(training_router, prefix="/api/v1")

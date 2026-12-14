@@ -8,7 +8,7 @@
 <link rel="apple-touch-icon" href="assets/apple-touch-icon.png"/>
 <script src="brand.js?v=2"></script>
 <script src="i18n-dict.js?v=2"></script>
-<script src="prefs-extras.js?v=50"></script>
+<script src="prefs-extras.js?v=51"></script>
 <link rel="preconnect" href="https://fonts.googleapis.com"/>
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin/>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet"/>
@@ -891,7 +891,7 @@ html[data-mode="dark"] .sb-brand-logo{background:#FFFFFF;border-radius:8px;paddi
   }
   async function initNotifs() {
     var _role = ''; try { _role = localStorage.getItem('ebRole') || ''; } catch(e){}
-    var _canAudit = (_role === 'tenant_admin' || _role === 'super_admin' || _role === 'admin');
+    var _canAudit = (_role === 'tenant_admin' || _role === 'super_admin' || _role === 'admin' || _role === 'dev');
     var merged = [];
 
     // 1) Per-user in-app notifications — available to EVERY role (incl. agents),

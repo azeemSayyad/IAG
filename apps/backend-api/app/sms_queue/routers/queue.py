@@ -74,8 +74,6 @@ async def join(
         return data
     # Joining = "SMS leads" mode, so an open auto-dialer headset line closes.
     try:
-        from starlette.concurrency import run_in_threadpool
-
         from app.voice_dialer import service as voice
 
         await _flush(await run_in_threadpool(voice.drop_line, db, tenant_id, str(user.id)))

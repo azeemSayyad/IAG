@@ -1055,7 +1055,7 @@ def update_deal(
     the editable fields present in the body; approval decision/status are left as-is
     (use the status dropdown or /revalidate to change those)."""
     from decimal import Decimal
-    if current_user.role not in ("admin", "tenant_admin", "super_admin"):
+    if current_user.role not in ("admin", "tenant_admin", "super_admin", "dev"):
         raise HTTPException(status_code=403, detail="Admins only")
     deal = db.query(Deal).filter(Deal.tenant_id == tenant_id, Deal.id == deal_id).first()
     if not deal:

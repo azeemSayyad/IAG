@@ -27,7 +27,6 @@ from pydantic import BaseModel
 from app.auth.avatar import store_avatar, clear_avatar, migrate_inline_avatar, user_response
 from app.auth import mfa
 from app.core.audit import log_audit_event
-from app.security.encryption import decrypt_value, encrypt_value
 from app.schemas.auth import (
     LoginRequest,
     RegisterRequest,
@@ -53,10 +52,12 @@ class LoginResponse(BaseModel):
     token_type: str = "bearer"
     mfa_required: bool = False
     mfa_token: Optional[str] = None       # short ticket for POST /auth/mfa/verify
-    mfa_setup: bool = False               # first time: scan the QR code
-    mfa_secret: Optional[str] = None      # the key to type in if they can't scan
+    mfa_method: Optional[str] = None      # "sms" (super_admin) | "app" (dev)
+    mfa_phone: Optional[str] = None       # sms: "•••-•••-4653", where the code went
+    mfa_sent: bool = False                # sms: False = no provider could text it -> contact the developer
+    mfa_setup: bool = False               # app: first time — scan the QR code
+    mfa_secret: Optional[str] = None      # app: the key to type in if they can't scan
     mfa_qr_svg: Optional[str] = None
-    backup_codes: Optional[list[str]] = None   # shown once, right after set-up
 
 
 class MfaVerifyRequest(BaseModel):
@@ -160,21 +161,11 @@ def login(request: LoginRequest, db: Session = Depends(get_db)):
     # Reset failed attempts on successful login
     reset_failed_login(user, db)
 
-    # super_admin: the password alone is not enough — the code screen comes next.
-    if mfa.required(user):
-        out = LoginResponse(mfa_required=True, mfa_token=mfa.ticket(user))
-        if not mfa.enabled(user):
-            # First time (or after a reset): a fresh key to scan. Not on until the
-            # first correct code (POST /auth/mfa/verify).
-            secret = mfa.new_secret()
-            user.mfa_secret_enc = encrypt_value(secret)
-            user.mfa_enabled_at = None
-            user.mfa_last_step = None
-            out.mfa_setup = True
-            out.mfa_secret = secret
-            out.mfa_qr_svg = mfa.qr_svg(mfa.otpauth_uri(user.email, secret))
-        db.commit()
-        return out
+    # super_admin (texted code) / dev (authenticator app): a second step comes next.
+    if mfa.method(user) == mfa.SMS:
+        return _start_code(db, user)
+    if mfa.method(user) == mfa.APP:
+        return _start_app(db, user)
 
     user.last_login_at = datetime.now(timezone.utc)
     db.commit()
@@ -185,30 +176,77 @@ def login(request: LoginRequest, db: Session = Depends(get_db)):
     return LoginResponse(**_tokens(user))
 
 
+_DEV_HELP = "Please contact the developer for help signing in."
+
+
+def _start_app(db: Session, user: User) -> LoginResponse:
+    """dev: the authenticator app's code; the first time, a QR code to scan."""
+    out = LoginResponse(mfa_required=True, mfa_method=mfa.APP, mfa_token=mfa.ticket(user))
+    if not mfa.app_enabled(user):
+        secret = mfa.start_app_setup(user)
+        out.mfa_setup = True
+        out.mfa_secret = secret
+        out.mfa_qr_svg = mfa.qr_svg(mfa.otpauth_uri(user.email, secret))
+    db.commit()
+    return out
+
+
+def _start_code(db: Session, user: User) -> LoginResponse:
+    """Text a fresh sign-in code (app/auth/mfa.py). No phone on file = 403 with the
+    developer note; no provider could send = the code screen with mfa_sent False
+    (the developer reads the code out with scripts/login_code.py)."""
+    phone = mfa.phone_of(user)
+    if not phone:
+        db.commit()
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
+                            detail="No phone number is on your account for the sign-in code. " + _DEV_HELP)
+    out = LoginResponse(mfa_required=True, mfa_method=mfa.SMS, mfa_token=mfa.ticket(user),
+                        mfa_phone=mfa.masked(phone))
+    if mfa.current_code(user) and mfa.wait_seconds(user) > 0:
+        out.mfa_sent = True                      # texted moments ago: keep that code
+        db.commit()
+        return out
+    code = mfa.new_code(user)
+    try:
+        mfa.send_code(db, user, phone, code)
+        out.mfa_sent = True
+    except mfa.NotSent as exc:
+        log_audit_event(tenant_id=str(user.tenant_id), user_id=str(user.id), action="mfa_code_not_sent",
+                        resource_type="user", resource_id=str(user.id), details={"why": str(exc)[:500]})
+    db.commit()
+    return out
+
+
 @router.post("/mfa/verify", response_model=LoginResponse)
 def mfa_verify(request: MfaVerifyRequest, db: Session = Depends(get_db)):
-    """The code from the authenticator app (or a backup code) after the password."""
+    """The texted code (super_admin) or the authenticator app's code (dev), after the password."""
     ticket = mfa.read_ticket(request.mfa_token)
     user = db.query(User).filter(User.id == ticket["sub"], User.deleted_at.is_(None)).first()
-    if not user or user.status != "active" or not user.mfa_secret_enc:
+    if not user or user.status != "active":
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED,
                             detail="This sign-in expired. Enter your password again.")
     if mfa.ticket_spent(ticket, user):
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED,
                             detail="Too many wrong codes. Enter your password again.")
+    how = mfa.method(user)
+    if how is None:                              # role changed since the password: just sign in
+        ok = True
+    elif how == mfa.APP:
+        if not user.mfa_secret_enc:
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED,
+                                detail="This sign-in expired. Enter your password again.")
+        ok = mfa.check_app(user, request.code)
+    else:
+        if not mfa.current_code(user):
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED,
+                                detail="The code expired. Enter your password again for a new one.")
+        ok = mfa.check_code(user, request.code)
 
-    setup = not mfa.enabled(user)
-    secret = decrypt_value(user.mfa_secret_enc)
-    step = mfa.match_step(secret, request.code, user.mfa_last_step)
-    used_backup = False
-    if step is None and not setup and mfa.use_backup_code(user, request.code):
-        used_backup = True
-
-    if step is None and not used_backup:
+    if not ok:
         user.mfa_failed = (user.mfa_failed or 0) + 1
         if user.mfa_failed >= mfa.MAX_WRONG:
-            # Every open code screen for this person is spent: password again.
-            user.mfa_failed = 0
+            # This code and every open code screen for this person are spent.
+            mfa.clear_code(user)
             user.mfa_reset_at = datetime.now(timezone.utc)
             db.commit()
             log_audit_event(tenant_id=str(user.tenant_id), user_id=str(user.id),
@@ -217,29 +255,14 @@ def mfa_verify(request: MfaVerifyRequest, db: Session = Depends(get_db)):
                                 detail="Too many wrong codes. Enter your password again.")
         db.commit()
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
-                            detail="That code didn't work. Use the newest code in your app.")
+                            detail="That code didn't work. Use the newest code in your app."
+                            if how == mfa.APP else "That code didn't work. Check the text and try again.")
 
-    out = LoginResponse()
-    if step is not None:
-        user.mfa_last_step = step
-    if setup:
-        codes, hashes = mfa.new_backup_codes()
-        user.mfa_enabled_at = datetime.now(timezone.utc)
-        user.mfa_backup_codes = hashes
-        out.backup_codes = codes
-    user.mfa_failed = 0
+    mfa.clear_code(user)                         # a code works once
     user.last_login_at = datetime.now(timezone.utc)
     db.commit()
-
     log_login(tenant_id=str(user.tenant_id), user_id=str(user.id))
-    if setup or used_backup:
-        log_audit_event(tenant_id=str(user.tenant_id), user_id=str(user.id),
-                        action="mfa_setup" if setup else "mfa_backup_code_used",
-                        resource_type="user", resource_id=str(user.id),
-                        details={"backup_codes_left": len(user.mfa_backup_codes or [])})
-    for k, v in _tokens(user, mfa_passed=True).items():
-        setattr(out, k, v)
-    return out
+    return LoginResponse(**_tokens(user, mfa_passed=True))
 
 
 @router.post("/refresh", response_model=TokenResponse)
@@ -324,7 +347,14 @@ def update_profile(
     if request.last_name is not None:
         current_user.last_name = request.last_name
     if request.preferences is not None:
-        current_user.preferences = request.preferences
+        prefs = dict(request.preferences)
+        # The personal phone is set by an admin (it is where a super_admin's sign-in
+        # code is texted): a profile save never changes or drops it.
+        old = current_user.preferences if isinstance(current_user.preferences, dict) else {}
+        prefs.pop("personal_phone", None)
+        if old.get("personal_phone"):
+            prefs["personal_phone"] = old["personal_phone"]
+        current_user.preferences = prefs
     if request.avatar_url is not None:
         if request.avatar_url.strip() == "":
             clear_avatar(current_user)                # allow removing the photo

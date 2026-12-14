@@ -12,7 +12,7 @@
 <script src="/app-gate.js?v=2" defer></script>
 <script src="brand.js?v=2"></script>
 <script src="i18n-dict.js?v=2"></script>
-<script src="prefs-extras.js?v=50"></script>
+<script src="prefs-extras.js?v=51"></script>
 <link rel="preconnect" href="https://fonts.googleapis.com"/>
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin/>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet"/>
@@ -350,11 +350,12 @@ form.has-failed .forgot{display:inline-block;opacity:1;transform:translateY(0)}
   .login-card{animation:none}
 }
 
-/* === Two-step sign-in (super_admin): code screen, QR set-up, backup codes === */
+/* === Second sign-in step: texted code (super_admin) / authenticator app (dev) === */
 #mfaForm{display:none;flex-direction:column;gap:18px}
 .mfa-on #loginForm{display:none}
 .mfa-on #mfaForm{display:flex}
 .mfa-text{font-size:14px;line-height:1.5;color:var(--text)}
+#mfaCode{text-align:center;font-size:20px;letter-spacing:.3em;font-family:ui-monospace,Menlo,monospace}
 .mfa-qr{display:flex;justify-content:center}
 .mfa-qr svg{width:180px;height:180px;border-radius:10px;border:1px solid var(--border)}
 .mfa-key{font-size:12.5px;color:var(--text-muted);text-align:center;line-height:1.6}
@@ -364,18 +365,10 @@ form.has-failed .forgot{display:inline-block;opacity:1;transform:translateY(0)}
 .mfa-keycopy:hover{border-color:var(--accent);color:var(--accent)}
 .mfa-keycopy svg{width:15px;height:15px}
 .mfa-keycopy.copied{border-color:var(--success);color:var(--success)}
-#mfaCode{text-align:center;font-size:20px;letter-spacing:.3em;font-family:ui-monospace,Menlo,monospace}
-.mfa-hint{font-size:12.5px;color:var(--text-muted);line-height:1.5}
-.mfa-back{background:none;border:0;color:var(--text-muted);font:inherit;font-size:13px;cursor:pointer;align-self:center}
-.mfa-back:hover{color:var(--accent)}
-.mfa-codes{display:grid;grid-template-columns:1fr 1fr;gap:8px;padding:14px;border:1px solid var(--border);border-radius:10px;background:rgba(255,255,255,.6)}
-.mfa-codes code{font-family:ui-monospace,Menlo,monospace;font-size:14px;color:var(--text-strong);text-align:center}
-#mfaCodesBox{display:none}
-.mfa-saved #mfaCodesBox{display:flex;flex-direction:column;gap:14px}
-.mfa-saved #mfaEntry{display:none}
-#mfaEntry{display:flex;flex-direction:column;gap:18px}
-.mfa-copy{background:none;border:1px solid var(--border);border-radius:8px;padding:8px 12px;font:inherit;font-size:13px;cursor:pointer;color:var(--text)}
-.mfa-copy:hover{border-color:var(--accent);color:var(--accent)}
+.mfa-row{display:flex;justify-content:space-between;align-items:center;gap:12px}
+.mfa-link{background:none;border:0;color:var(--text-muted);font:inherit;font-size:13px;cursor:pointer;padding:0}
+.mfa-link:hover:not(:disabled){color:var(--accent)}
+.mfa-link:disabled{cursor:default;opacity:.6}
 </style>
   <script src="services/error-boundary.js?v=31"></script>
 </head>
@@ -432,35 +425,30 @@ form.has-failed .forgot{display:inline-block;opacity:1;transform:translateY(0)}
     </button>
   </form>
 
-  <!-- Two-step sign-in (super_admin only, backend app/auth/mfa.py). -->
+  <!-- Second sign-in step: texted code (super_admin) / authenticator app (dev). Backend app/auth/mfa.py. -->
   <form id="mfaForm" novalidate>
     <div class="login-banner" id="mfaBanner" role="alert" aria-live="assertive">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 8v4"/><path d="M12 16h.01"/></svg>
       <span id="mfaBannerMsg"></span>
     </div>
-    <div id="mfaEntry">
-      <div id="mfaSetup" style="display:none;flex-direction:column;gap:14px">
-        <p class="mfa-text">Admin accounts need a second step. Open an authenticator app on your phone (Google Authenticator, Microsoft Authenticator or Authy), add an account and scan this code.</p>
-        <div class="mfa-qr" id="mfaQr"></div>
-        <div class="mfa-key">Can't scan? Type this key in the app instead:<br/><span class="mfa-keyrow"><code id="mfaKey"></code><button type="button" class="mfa-keycopy" id="mfaKeyCopy" title="Copy key" aria-label="Copy key"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg></button></span></div>
-      </div>
-      <p class="mfa-text" id="mfaAsk">Enter the 6-digit code from your authenticator app.</p>
-      <div class="field">
-        <label class="label" for="mfaCode">Code</label>
-        <input class="input" type="text" id="mfaCode" inputmode="numeric" autocomplete="one-time-code" maxlength="12" placeholder="123456" required/>
-      </div>
-      <p class="mfa-hint" id="mfaBackupHint">Lost your phone? Type one of your backup codes instead.</p>
-      <button class="btn-primary" id="mfaBtn" type="submit">
-        <span class="spinner" aria-hidden="true"></span>
-        <span class="btn-label" id="mfaBtnLabel">Verify</span>
-      </button>
-      <button class="mfa-back" id="mfaBack" type="button">&larr; Back to sign in</button>
+    <!-- dev only: first sign-in, scan the authenticator app's QR code. -->
+    <div id="mfaSetup" style="display:none;flex-direction:column;gap:14px">
+      <p class="mfa-text">Developer accounts use an authenticator app. Open Google Authenticator, Microsoft Authenticator or Authy on your phone, add an account and scan this code.</p>
+      <div class="mfa-qr" id="mfaQr"></div>
+      <div class="mfa-key">Can't scan? Type this key in the app instead:<br/><span class="mfa-keyrow"><code id="mfaKey"></code><button type="button" class="mfa-keycopy" id="mfaKeyCopy" title="Copy key" aria-label="Copy key"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg></button></span></div>
     </div>
-    <div id="mfaCodesBox">
-      <p class="mfa-text"><b>Two-step sign-in is on.</b> Save these backup codes somewhere safe (not on your phone). Each one signs you in once if you lose your phone. They won't be shown again.</p>
-      <div class="mfa-codes" id="mfaCodes"></div>
-      <button class="mfa-copy" id="mfaCopy" type="button">Copy codes</button>
-      <button class="btn-primary" id="mfaDone" type="button"><span class="btn-label">I saved them &mdash; continue</span></button>
+    <p class="mfa-text" id="mfaAsk"></p>
+    <div class="field">
+      <label class="label" for="mfaCode">Code</label>
+      <input class="input" type="text" id="mfaCode" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="123456" required/>
+    </div>
+    <button class="btn-primary" id="mfaBtn" type="submit">
+      <span class="spinner" aria-hidden="true"></span>
+      <span class="btn-label" id="mfaBtnLabel">Verify</span>
+    </button>
+    <div class="mfa-row">
+      <button class="mfa-link" id="mfaBack" type="button">&larr; Back to sign in</button>
+      <button class="mfa-link" id="mfaResend" type="button">Send a new code</button>
     </div>
   </form>
 
@@ -490,6 +478,7 @@ form.has-failed .forgot{display:inline-block;opacity:1;transform:translateY(0)}
   const loginBanner = document.getElementById('loginBanner');
   const loginBannerMsg = document.getElementById('loginBannerMsg');
 
+  let mfaCreds = null;   // email + password kept in memory only, for "Send a new code"
   function showBanner(msg){ loginBannerMsg.textContent = msg; loginBanner.classList.add('show'); }
   function hideBanner(){ loginBanner.classList.remove('show'); form.classList.remove('auth-error'); }
 
@@ -571,7 +560,7 @@ form.has-failed .forgot{display:inline-block;opacity:1;transform:translateY(0)}
       } catch (_) {}
 
       // super_admin: the code screen comes next (no tokens yet).
-      if (data && data.mfa_required) { showMfa(data); setLoading(false); return; }
+      if (data && data.mfa_required) { mfaCreds = { email: userVal, password: pwVal }; showMfa(data); setLoading(false); return; }
       await finishSignIn(data);
     } catch (err) {
       var status = err && err.status;
@@ -604,7 +593,7 @@ form.has-failed .forgot{display:inline-block;opacity:1;transform:translateY(0)}
     window.location.href = dest;
   }
 
-  // ---- Two-step sign-in (super_admin) ----
+  // ---- Second sign-in step: texted code (super_admin) / authenticator app (dev) ----
   const card = document.querySelector('.login-card');
   const mfaForm = document.getElementById('mfaForm');
   const mfaCode = document.getElementById('mfaCode');
@@ -612,39 +601,60 @@ form.has-failed .forgot{display:inline-block;opacity:1;transform:translateY(0)}
   const mfaBtnLabel = document.getElementById('mfaBtnLabel');
   const mfaBanner = document.getElementById('mfaBanner');
   const mfaBannerMsg = document.getElementById('mfaBannerMsg');
+  const mfaAsk = document.getElementById('mfaAsk');
+  const mfaResend = document.getElementById('mfaResend');
   const loginTitle = document.querySelector('.login-title');
   const loginSub = document.querySelector('.login-sub');
-  let mfaTicket = null, mfaDoneData = null;
+  const DEV_HELP = "We couldn't text your sign-in code. Please contact the developer for help \u2014 they can give you the code to type below.";
+  let mfaTicket = null, resendTimer = null;
 
   function mfaError(msg){ mfaBannerMsg.textContent = msg; mfaBanner.classList.add('show'); }
   function mfaLoading(on){ mfaBtn.classList.toggle('loading', on); mfaBtn.disabled = on; mfaBtnLabel.textContent = on ? 'Checking...' : 'Verify'; }
 
+  // "Send a new code" waits 30 s after each text (the server refuses sooner anyway).
+  function resendCountdown(sec){
+    clearInterval(resendTimer);
+    let left = sec;
+    const tick = function(){
+      if (left <= 0) { clearInterval(resendTimer); mfaResend.disabled = false; mfaResend.textContent = 'Send a new code'; return; }
+      mfaResend.disabled = true; mfaResend.textContent = 'Send a new code (' + left + 's)'; left--;
+    };
+    tick(); resendTimer = setInterval(tick, 1000);
+  }
+
   function showMfa(data){
     mfaTicket = data.mfa_token;
-    const setup = !!data.mfa_setup;
-    loginTitle.textContent = setup ? 'Set up two-step sign-in' : 'Two-step sign-in';
+    const app = data.mfa_method === 'app';
+    const setup = app && !!data.mfa_setup;
+    loginTitle.textContent = setup ? 'Set up your authenticator app' : 'Enter your sign-in code';
     loginSub.textContent = setup ? 'One time only, takes a minute.' : 'One more step to keep admin accounts safe.';
+    mfaBanner.classList.remove('show');
     document.getElementById('mfaSetup').style.display = setup ? 'flex' : 'none';
-    document.getElementById('mfaAsk').textContent = setup
-      ? 'Then type the 6-digit code the app shows.'
-      : 'Enter the 6-digit code from your authenticator app.';
-    document.getElementById('mfaBackupHint').style.display = setup ? 'none' : '';
+    mfaResend.style.display = app ? 'none' : '';
     if (setup) {
       document.getElementById('mfaQr').innerHTML = data.mfa_qr_svg || '';   // server-made SVG
       document.getElementById('mfaKey').textContent = (data.mfa_secret || '').replace(/(.{4})/g, '$1 ').trim();
     }
-    mfaBanner.classList.remove('show');
+    if (app) {
+      mfaAsk.textContent = setup ? 'Then type the 6-digit code the app shows.' : 'Enter the 6-digit code from your authenticator app.';
+    } else if (data.mfa_sent) {
+      mfaAsk.textContent = 'We texted a 6-digit code to ' + (data.mfa_phone || 'your phone') + '. It works for 10 minutes.';
+    } else {
+      mfaAsk.textContent = 'Type the code the developer gives you.';
+      mfaError(DEV_HELP);
+    }
     mfaCode.value = '';
     card.classList.add('mfa-on');
-    mfaForm.classList.remove('mfa-saved');
+    if (!app) resendCountdown(30);
     setTimeout(function(){ mfaCode.focus(); }, 50);
   }
 
   function backToPassword(msg){
+    clearInterval(resendTimer);
     card.classList.remove('mfa-on');
     loginTitle.textContent = 'Welcome back';
     loginSub.textContent = 'Sign in to continue to your workspace.';
-    mfaTicket = null;
+    mfaTicket = null; mfaCreds = null;
     password.value = ''; syncRevealState();
     if (msg) showBanner(msg);
     password.focus();
@@ -652,33 +662,14 @@ form.has-failed .forgot{display:inline-block;opacity:1;transform:translateY(0)}
 
   document.getElementById('mfaBack').addEventListener('click', function(){ backToPassword(); });
 
-  mfaForm.addEventListener('submit', async (e)=>{
-    e.preventDefault();
-    const code = (mfaCode.value || '').trim();
-    if (!code) { mfaError('Type the code from your app.'); return; }
-    mfaBanner.classList.remove('show');
-    mfaLoading(true);
+  mfaResend.addEventListener('click', async function(){
+    if (!mfaCreds) { backToPassword(); return; }
+    mfaResend.disabled = true; mfaResend.textContent = 'Sending...';
     try {
-      const data = await window.__ebAPI.post('/auth/mfa/verify', { mfa_token: mfaTicket, code: code });
-      if (data.backup_codes && data.backup_codes.length) {
-        mfaDoneData = data;
-        document.getElementById('mfaCodes').innerHTML = data.backup_codes
-          .map(function(c){ return '<code>' + c.replace(/[^a-z0-9-]/gi, '') + '</code>'; }).join('');
-        loginTitle.textContent = 'Save your backup codes';
-        loginSub.textContent = '';
-        mfaForm.classList.add('mfa-saved');
-        mfaLoading(false);
-        return;
-      }
-      await finishSignIn(data);
+      const data = await window.__ebAPI.post('/auth/login', mfaCreds);
+      if (data && data.mfa_required) showMfa(data); else await finishSignIn(data);
     } catch (err) {
-      mfaLoading(false);
-      const st = err && err.status;
-      if (st === 401) { backToPassword((err && err.message) || 'This sign-in expired. Enter your password again.'); return; }
-      if (st === 400) mfaError((err && err.message) || "That code didn't work.");
-      else if (st === 429) mfaError('Too many attempts. Please wait a moment and try again.');
-      else mfaError('Unable to check the code. Check your connection and try again.');
-      mfaCode.select();
+      backToPassword((err && err.message) || 'Unable to send a new code. Sign in again.');
     }
   });
 
@@ -699,15 +690,26 @@ form.has-failed .forgot{display:inline-block;opacity:1;transform:translateY(0)}
       });
   });
 
-  document.getElementById('mfaCopy').addEventListener('click', function(){
-    const txt = (mfaDoneData && mfaDoneData.backup_codes || []).join('\n');
-    const b = this;
-    (navigator.clipboard ? navigator.clipboard.writeText(txt) : Promise.reject())
-      .then(function(){ b.textContent = 'Copied'; })
-      .catch(function(){ b.textContent = 'Select the codes above and copy them'; });
-  });
-  document.getElementById('mfaDone').addEventListener('click', function(){
-    if (mfaDoneData) finishSignIn(mfaDoneData).catch(function(){ mfaError('Unable to sign in. Try again.'); });
+  mfaCode.addEventListener('input', function(){ mfaCode.value = mfaCode.value.replace(/\D/g, '').slice(0, 6); });
+
+  mfaForm.addEventListener('submit', async (e)=>{
+    e.preventDefault();
+    const code = (mfaCode.value || '').trim();
+    if (code.length !== 6) { mfaError('Type the 6-digit code.'); return; }
+    mfaBanner.classList.remove('show');
+    mfaLoading(true);
+    try {
+      const data = await window.__ebAPI.post('/auth/mfa/verify', { mfa_token: mfaTicket, code: code });
+      mfaCreds = null;
+      await finishSignIn(data);
+    } catch (err) {
+      mfaLoading(false);
+      const st = err && err.status;
+      if (st === 401) { backToPassword((err && err.message) || 'This sign-in expired. Enter your password again.'); return; }
+      if (st === 400) mfaError((err && err.message) || "That code didn't work.");
+      else mfaError('Unable to check the code. Check your connection and try again.');
+      mfaCode.select();
+    }
   });
 
   forgotLink.addEventListener('click', async (e)=>{

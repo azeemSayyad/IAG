@@ -29,7 +29,7 @@ from app.reports.pdf import build_pdf
 
 router = APIRouter(prefix="/reports", tags=["reports"])
 
-ADMIN_ROLES = {"manager", "tenant_admin", "super_admin"}
+ADMIN_ROLES = {"manager", "tenant_admin", "super_admin", "dev"}
 
 
 def _require_manager(user: User):
