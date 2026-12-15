@@ -397,6 +397,23 @@ def test_admin_logout_on_a_call_waits_for_the_call_and_its_result(env):
     assert [e["data"]["by"] for e in events if e["event"] == "auth:signed_out"] == ["Stan L"]
 
 
+def test_force_logout_hangs_up_the_call_and_signs_out_now(env):
+    """Stan, 2026-12-15: a force log out works even mid-call."""
+    from app.voice_dialer import signout
+
+    amy, a = env.agent("Amy")
+    boss = _admin(env)
+    _, _, att = _call(env)
+    signout.request_logout(env.db, env.tenant, boss, str(amy.id), "")          # a plain one waits first
+    out, events = signout.request_logout(env.db, env.tenant, boss, str(amy.id), "Shift over", force=True)
+    env.db.refresh(a)
+    env.db.refresh(amy)
+    assert out["pending"] is False and out["forced"] is True and "hung up" in out["message"]
+    assert att.call_uuid in env.hangups                                       # the call was cut
+    assert a.status == "OFFLINE" and a.logout_pending_at is None and amy.signed_out_at is not None
+    assert [e["data"]["message"] for e in events if e["event"] == "auth:signed_out"] == ["Shift over"]
+
+
 def test_admin_logout_cancel_and_refusals(env):
     from app.voice_dialer import signout
 

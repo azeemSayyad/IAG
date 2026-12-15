@@ -94,13 +94,14 @@ async def listen(
 
 class LogoutBody(BaseModel):
     message: Optional[str] = Field(default=None, max_length=2000)
+    force: bool = False   # hang up their call and sign out now
 
 
 @router.post("/agents-admin/agents/{user_id}/logout")
 async def logout_agent(user_id: str, body: LogoutBody = Body(default=LogoutBody()), db: Session = Depends(get_db),
                        tenant_id: str = Depends(get_tenant_id), user: User = Depends(_require_owner)):
     """Sign this person out of the portal now; on a call, once it is over and its result saved."""
-    return await logout_route(db, tenant_id, user, user_id, body.message or "")
+    return await logout_route(db, tenant_id, user, user_id, body.message or "", body.force)
 
 
 @router.post("/agents-admin/agents/{user_id}/logout/cancel")

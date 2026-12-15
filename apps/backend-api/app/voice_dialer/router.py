@@ -543,19 +543,20 @@ async def admin_logout_agent(
 ):
     """Sign an agent out of the portal (optional message to them). On a call it
     waits until the call is over and its result saved (signout.py)."""
-    return await logout_route(db, tenant_id, user, user_id, str((body or {}).get("message") or ""))
+    return await logout_route(db, tenant_id, user, user_id, str((body or {}).get("message") or ""),
+                              bool((body or {}).get("force")))
 
 
-async def logout_route(db: Session, tenant_id, user: User, user_id: str, message: str) -> dict:
-    """Shared by this page and the Agents page."""
+async def logout_route(db: Session, tenant_id, user: User, user_id: str, message: str, force: bool = False) -> dict:
+    """Shared by this page and the Agents page. `force` = hang up their call and sign out now."""
     from app.voice_dialer import signout
 
     try:
-        out, events = await _run(signout.request_logout, db, tenant_id, user, user_id, message)
+        out, events = await _run(signout.request_logout, db, tenant_id, user, user_id, message, force)
     except signout.SignoutError as exc:
         raise HTTPException(status_code=exc.status, detail=str(exc))
     _audit(tenant_id, user, "admin_logout",
-           {"agent_user_id": user_id, "pending": out.get("pending"),
+           {"agent_user_id": user_id, "pending": out.get("pending"), "forced": bool(out.get("forced")),
             "message": message[:signout.MESSAGE_MAX] or None}, "sms_queue_agent")
     await _flush(events)
     await emit_to_tenant(tenant_id, "voice:dialer_updated", {"reason": "admin_logout"})

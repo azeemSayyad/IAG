@@ -1017,12 +1017,12 @@ export default function AutoDialer() {
     }
   };
 
-  const logOut = async (ag: AgentRow) => {
+  const logOut = async (ag: AgentRow, force = false) => {
     setBusy(true);
     try {
       const r = await api<{ message: string }>(`/voice/dialer/agents/${ag.user_id}/logout`, {
         method: "POST",
-        body: JSON.stringify({ message: logoutNote.trim() }),
+        body: JSON.stringify({ message: logoutNote.trim(), force }),
       });
       setBoardMsg({ text: r.message || `${ag.name} is logged out.`, ok: true });
       setLogoutId(null);
@@ -1393,7 +1393,7 @@ export default function AutoDialer() {
                       <button
                         onClick={() => { setLogoutId(a.user_id); setLogoutNote(""); setBoardMsg(null); }}
                         disabled={busy}
-                        title={a.state === "on_call" ? "Logs them out of the portal once this call is over and its result saved" : "Sign this agent out of the portal"}
+                        title={a.state === "on_call" ? "Log them out after this call, or force it now (hangs up the call)" : "Sign this agent out of the portal"}
                         className="flex-shrink-0 rounded-lg px-2 py-1 text-xs font-semibold text-danger hover:bg-danger/10 disabled:cursor-not-allowed disabled:opacity-40"
                       >
                         Log out
@@ -1406,7 +1406,7 @@ export default function AutoDialer() {
                         <div className="text-sm font-semibold text-ink">Log out {a.name}?</div>
                         <div className="mt-0.5 text-xs text-ink-muted">
                           {a.state === "on_call"
-                            ? "They're on a call: they'll be signed out of the portal once it's over and its result is saved. The call is never cut."
+                            ? "They're on a call. \"Log out after this call\" waits until it's over and its result is saved. \"Force log out now\" hangs up the call and signs them out at once."
                             : "They're signed out of the whole portal and must sign in again."}
                         </div>
                         <textarea
@@ -1419,8 +1419,15 @@ export default function AutoDialer() {
                         <div className="mt-2 flex items-center gap-2">
                           <button onClick={() => logOut(a)} disabled={busy}
                             className="rounded-lg bg-danger px-3 py-1.5 text-xs font-bold text-white hover:opacity-90 disabled:opacity-50">
-                            {busy ? "Logging out…" : "Log out"}
+                            {busy ? "Logging out…" : a.state === "on_call" ? "Log out after this call" : "Log out"}
                           </button>
+                          {a.state === "on_call" && (
+                            <button onClick={() => logOut(a, true)} disabled={busy}
+                              title="Hangs up their call and signs them out now"
+                              className="rounded-lg border border-danger bg-white px-3 py-1.5 text-xs font-bold text-danger hover:bg-danger/10 disabled:opacity-50">
+                              Force log out now
+                            </button>
+                          )}
                           <button onClick={() => { setLogoutId(null); setLogoutNote(""); }} className="px-1 text-xs text-ink-faint hover:text-ink">Cancel</button>
                           <span className="ml-auto text-[11px] text-ink-faint">{logoutNote.length}/300</span>
                         </div>

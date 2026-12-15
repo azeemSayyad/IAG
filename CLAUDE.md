@@ -339,7 +339,8 @@ Click = drawer with their calls (recordings) and breaks.
   in every token check incl. `/auth/refresh` and the socket; tokens carry a float `iat`). On a call / dialing /
   finishing a lead / working a pool lead it WAITS (`sms_queue_agents.logout_pending_*`, row shows "Logging out
   after this call" + Cancel) — `signout.sweep` (every dialer tick; saving a result ticks) runs it once free.
-  Never cuts a call (Hang up does that). Socket `auth:signed_out` sends open tabs to login, which shows who + note.
+  Never cuts a call (Hang up does that) — except **Force log out** (2026-12-15, `force: true`, both pages): hangs up
+  their live dialer / Dial-drawer call(s) and signs out at once; a held lead goes back to the pool, no result. Socket `auth:signed_out` sends open tabs to login, which shows who + note.
   **Can use** per agent (`work_allowed` both | sms | dialer, `work_allowed_until` = next Eastern midnight for
   "today", NULL = until changed): Join refused for Dialer-only, `/voice/dialer/ready` 403 for Leads-only, the
   pool never offers Dialer-only agents, an idle agent in a turned-off system is taken offline; Lead Manager shows

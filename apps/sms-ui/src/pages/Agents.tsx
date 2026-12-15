@@ -492,13 +492,13 @@ function LogoutDialog({ row, onClose, onDone }: { row: Row | null; onClose: () =
   useEffect(() => { setNote(""); setErr(""); }, [row?.user_id]);
   if (!row) return null;
   const waits = BUSY.includes(row.live?.state || "offline");
-  async function go() {
+  async function go(force = false) {
     if (!row) return;
     setBusy(true);
     setErr("");
     try {
       const r = await api<{ message: string }>(`/agents-admin/agents/${row.user_id}/logout`, {
-        method: "POST", body: JSON.stringify({ message: note.trim() }),
+        method: "POST", body: JSON.stringify({ message: note.trim(), force }),
       });
       onDone(r.message);
     } catch (e) {
@@ -513,7 +513,7 @@ function LogoutDialog({ row, onClose, onDone }: { row: Row | null; onClose: () =
         <h3 className="text-base font-bold text-ink">Log out {row.name}?</h3>
         <p className="mt-1 text-sm text-ink-muted">
           {waits
-            ? "They're busy right now. They'll be logged out as soon as the call is over and its result is saved. The call is never cut (use Hang up for that)."
+            ? "They're busy right now. \"Log out after this call\" waits until the call is over and its result is saved. \"Force log out now\" hangs up their call and signs them out at once (any lead they hold goes back to the pool, no result saved)."
             : "They're signed out of the whole portal now and must sign in again."}
         </p>
         <textarea value={note} onChange={(e) => setNote(e.target.value.slice(0, 300))} rows={2}
@@ -523,8 +523,14 @@ function LogoutDialog({ row, onClose, onDone }: { row: Row | null; onClose: () =
         {err && <div role="alert" className="mt-2 rounded-lg border border-danger/30 bg-danger/10 px-3 py-2 text-xs font-semibold text-danger">{err}</div>}
         <div className="mt-3 flex justify-end gap-2">
           <button className={btnGhost} onClick={onClose}>Cancel</button>
+          {waits && (
+            <button className="rounded-lg border border-danger bg-white px-3 py-1.5 text-xs font-bold text-danger hover:bg-danger/10 disabled:opacity-50"
+              disabled={busy} onClick={() => go(true)} title="Hangs up their call and signs them out now">
+              Force log out now
+            </button>
+          )}
           <button className="rounded-lg bg-danger px-3 py-1.5 text-xs font-bold text-white hover:opacity-90 disabled:opacity-50"
-            disabled={busy} onClick={go}>
+            disabled={busy} onClick={() => go(false)}>
             {busy ? "Logging out…" : waits ? "Log out after this call" : "Log out"}
           </button>
         </div>
@@ -739,8 +745,13 @@ export default function Agents() {
                         <button className={`${btnGhost} whitespace-nowrap`} title="Hiring documents: add and download"
                           onClick={() => setDocsFor({ id: r.user_id, name: r.name })}>📁 Docs</button>
                         {r.logout_pending_at ? (
-                          <button className={`${btnGhost} whitespace-nowrap`} title="They'll be logged out when their call is over: keep them signed in"
-                            onClick={() => cancelLogout(r)}>Cancel log out</button>
+                          <>
+                            <button className={`${btnGhost} whitespace-nowrap`} title="They'll be logged out when their call is over: keep them signed in"
+                              onClick={() => cancelLogout(r)}>Cancel log out</button>
+                            <button className="whitespace-nowrap rounded-lg border border-danger/30 bg-danger/5 px-3 py-1.5 text-xs font-semibold text-danger hover:bg-danger/10"
+                              title="Don't wait: hang up their call and sign them out now"
+                              onClick={() => setLogoutFor(r)}>Force log out</button>
+                          </>
                         ) : (
                           <button className="whitespace-nowrap rounded-lg border border-danger/30 bg-danger/5 px-3 py-1.5 text-xs font-semibold text-danger hover:bg-danger/10"
                             title="Sign them out of the portal (on a call: once it's over)"

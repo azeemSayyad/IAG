@@ -10,6 +10,9 @@ Log out (Agents page, every row, always there; also the Auto Dialer's agents box
   saving a result ticks the dialer, so it fires within seconds.
   "Busy" = a live dialer call, a live call dialed by hand, or a lead still held
   (finishing a lead / working a pool lead) — the same states the Agents page shows.
+- Force log out (Stan, 2026-12-15: "even if they're on a call") -> their live call(s)
+  are hung up (dialer: `service.admin_hangup`, Dial drawer: `manual.end`) and they are
+  signed out at once; a lead they held goes back to the pool (`qs.leave`), no result.
 
 Leads / Dialer (sms_queue_agents.work_allowed): both (default) | sms | dialer, just
 for today (until the next Eastern midnight) or until changed. Enforced on the
@@ -129,15 +132,52 @@ def _sign_out_now(db: Session, tenant_id, u: User, by: str, note: str | None) ->
     return events
 
 
-def request_logout(db: Session, tenant_id, admin: User, user_id, message: str | None = None) -> tuple[dict, list[dict]]:
+def _hang_up_calls(db: Session, tenant_id, user_id) -> tuple[int, list[dict]]:
+    """Force log out: end every live call of theirs (dialer + Dial drawer)."""
+    from app.voice_dialer import manual, service
+
+    events: list[dict] = []
+    n = 0
+    live = (db.query(VoiceCallAttempt)
+            .filter(VoiceCallAttempt.tenant_id == tenant_id, VoiceCallAttempt.agent_user_id == user_id,
+                    VoiceCallAttempt.status.in_(service.ADMIN_HANGUP_STATUSES))
+            .all())
+    for att in live:
+        try:
+            _out, ev = service.admin_hangup(db, tenant_id, str(att.id))
+            events += ev
+            n += 1
+        except Exception as exc:   # already ended / carrier trouble: the sign-out still goes on
+            db.rollback()
+            logger.warning("force log out: hanging up %s failed: %s", att.id, exc)
+    mc = manual.live_call(db, user_id)
+    if mc is not None:
+        try:
+            events += manual.end(db, mc)
+            db.commit()
+            n += 1
+        except Exception as exc:
+            db.rollback()
+            logger.warning("force log out: ending manual call %s failed: %s", mc.id, exc)
+    return n, events
+
+
+def request_logout(db: Session, tenant_id, admin: User, user_id, message: str | None = None,
+                   force: bool = False) -> tuple[dict, list[dict]]:
     """The admin's Log out. Not busy -> signed out now. Busy -> waits for the call
-    to end and its result to be saved (never cuts a call)."""
+    to end and its result to be saved (never cuts a call) — unless `force`: the
+    call is hung up and they are signed out now."""
     u = _target(db, tenant_id, user_id)
     if str(u.id) == str(admin.id):
         raise SignoutError("Use your own Log out to sign yourself out")
     note = _clean(message)
     name = _name(u)
     why = busy(db, tenant_id, u.id)
+    if why and force:
+        cut, events = _hang_up_calls(db, tenant_id, u.id)
+        events += _sign_out_now(db, tenant_id, u, _name(admin), note)
+        msg = f"{name} is logged out" + (" and their call was hung up." if cut else ".")
+        return {"ok": True, "pending": False, "forced": True, "name": name, "message": msg}, events
     if why:
         a = qs._get_or_create_agent(db, str(tenant_id), str(u.id))
         a.logout_pending_at = _now()
