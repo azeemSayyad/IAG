@@ -17,6 +17,13 @@ bumping its `?v=N` in every `apps/frontendall/*.html`.
 Local run with the real backend: `.localpreview/run-local.sh` →
 http://127.0.0.1:5500/login.html (admin@local.test / Admin123!, agent@local.test / Agent123!).
 
+**Claude's access (owner, 2026-12-15):** the Railway CLI is linked to production (project `hospitable-success`,
+services Backend / Frontend / Postgres / Redis) — read logs with `railway logs -s Backend --json --since … --until …
+--filter "…"` (≤ 5000 lines per call; times are UTC; it shows the LATEST deployment only). The production DB is
+reachable through Railway — read-only queries only, and ask before anything that writes. Restart / redeploy / env
+changes on production: ask first (a push to `main` deploys by itself). Claude in Chrome (browser extension) can
+open the live portal to check pages.
+
 ## Roles
 
 - Only **two roles are assigned now: `agent` and `super_admin`.** Old users may still

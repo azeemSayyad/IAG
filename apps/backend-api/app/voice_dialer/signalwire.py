@@ -531,6 +531,35 @@ def to_swml(script: list[dict]) -> dict:
             url = telnyx._url0(item.get("url"))
             if url:
                 out.append({"transfer": {"dest": url}})
+        elif action == "record":
+            # Background recording of the whole leg (manual Dial drawer calls). The
+            # finished event (relay JSON, params.url) reaches normalize() -> recording.
+            rec: dict = {"stereo": int(item.get("channels") or 1) > 1,
+                         "format": str(item.get("format") or "mp3"), "direction": "both"}
+            url = telnyx._url0(item.get("eventUrl"))
+            if url:
+                rec["status_url"] = url
+            out.append({"record_call": rec})
+        elif action == "connect":
+            # Ring a phone from this browser leg (manual Dial drawer). Without this the
+            # SWML was a bare hangup: every manual call since 2026-12-10 died at once.
+            phones = [e for e in (item.get("endpoint") or []) if e.get("type") == "phone" and e.get("number")]
+            if not phones:
+                logger.info("signalwire: connect without a phone endpoint has no SWML equivalent")
+                continue
+            ep = phones[0]
+            conn: dict = {"to": e164(str(ep["number"])), "timeout": int(item.get("timeout") or 45),
+                          "ringback": ["ring:us"]}
+            if item.get("from"):
+                conn["from"] = e164(str(item["from"]))
+            state_url = telnyx._url0(item.get("eventUrl"))
+            if state_url:
+                conn["call_state_url"] = state_url
+                conn["call_state_events"] = ["created", "ringing", "answered", "ended"]
+            notice = telnyx._url0((ep.get("onAnswer") or {}).get("url"))
+            if notice:
+                conn["confirm"] = notice        # played to the callee on pickup (recording notice)
+            out.append({"connect": conn})
         else:
             logger.info("signalwire: script action %r has no SWML equivalent for a browser leg", action)
     if not out:
@@ -597,7 +626,7 @@ def normalize(data: dict) -> dict:
         p = data.get("params") or {}
         rec = p.get("record") if isinstance(p.get("record"), dict) else {}
         url = p.get("recording_url") or p.get("url") or rec.get("url")
-        if url:                                      # a recording in the relay (JSON) format
+        if url and str(p.get("state") or "finished").lower() == "finished":    # a recording in the relay (JSON) format
             return {"browser": True, "recording_url": url, "recording_uuid": p.get("recording_id") or p.get("id"),
                     "duration": str(p.get("duration") or rec.get("duration") or ""), "raw": data}
         return {"browser": True, "raw": data}       # conference / other relay events: nothing to do
