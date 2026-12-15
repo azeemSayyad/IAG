@@ -129,6 +129,12 @@ class SecurityMiddleware(BaseHTTPMiddleware):
                     # recording failed for that token's 30 minutes. Its signature
                     # is verified by the route, so the pattern check adds nothing.
                     continue
+                if key == "d" and request.url.path.endswith("/voice/signalwire/script"):
+                    # The call script SignalWire fetches when a call is put through:
+                    # compressed base64url, so it can contain "--" (~1 in 15 links).
+                    # Rejecting it dropped real people at the moment of transfer
+                    # (2026-12-14). Its HMAC signature is verified by the route.
+                    continue
                 if self._contains_sql_injection(value):
                     return JSONResponse(
                         status_code=400,
