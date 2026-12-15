@@ -1016,6 +1016,54 @@ def test_caller_id_no_number_in_state_uses_any(env, monkeypatch):
     assert env.real_caller_id(env.db, env.tenant, state="FL", avoid=FL1) == FL1   # only one: keep it
 
 
+def test_new_people_get_our_numbers_in_turn(env, monkeypatch):
+    # Stan, 2026-12-15: numbers take turns (1, 2, 3 … last, 1 …) — the one that has
+    # rested longest dials next, never-dialed first; full / resting numbers are skipped.
+    from app.models.sms import VoiceCallAttempt
+    from app.voice_dialer import service as vs
+
+    A, B, C, D = "+12145550201", "+15125550202", "+17135550203", "+12145550204"   # all Texas
+    monkeypatch.setattr(vs, "fleet_numbers", lambda: [A, B, C, D])
+    env.settings.warmup = False
+    now = env.clock["now"]
+    for n, mins_ago in ((A, 1), (B, 10), (D, 5)):                  # C never dialed
+        env.db.add(VoiceCallAttempt(tenant_id=env.tenant, phone_number="+13055554000", from_number=n,
+                                    direction="outbound", status="NO_ANSWER",
+                                    created_at=now - timedelta(minutes=mins_ago)))
+    env.db.flush()
+    book = env.engine.NumberBook(env.db, env.settings, now)
+    order = []
+    for _ in range(5):
+        n = book.pick("TX")
+        order.append(n)
+        book.use(n)
+    assert order == [C, B, D, A, C]                                # longest-rested first, then round again
+
+    env.engine.rest_number(env.db, env.tenant, B, 3)               # resting: its turn is skipped
+    book = env.engine.NumberBook(env.db, env.settings, now)
+    assert [book.pick("TX") for _ in range(1)] == [C]
+    book.use(C)
+    assert book.pick("TX") == D
+
+
+def test_auto_dialer_shares_the_rotation(env, monkeypatch):
+    from types import SimpleNamespace
+
+    from app.models.sms import VoiceCallAttempt
+    from app.voice_dialer import service as vs
+
+    A, B, C = "+12145550301", "+15125550302", "+17135550303"
+    monkeypatch.setattr(vs, "fleet_numbers", lambda: [A, B, C])
+    now = env.clock["now"]
+    for n, mins_ago in ((A, 2), (B, 30), (C, 9)):
+        env.db.add(VoiceCallAttempt(tenant_id=env.tenant, phone_number="+13055554001", from_number=n,
+                                    direction="outbound", status="NO_ANSWER",
+                                    created_at=now - timedelta(minutes=mins_ago)))
+    env.db.flush()
+    assert vs._caller_id(env.db, env.tenant, SimpleNamespace(dial_from=None)) == B     # rested longest
+    assert vs._caller_id(env.db, env.tenant, SimpleNamespace(dial_from=A)) == A        # their own number wins
+
+
 # ---- number protection + calling laws (spam-flag research, 2026-11-24) ------------------------
 
 def test_number_cap_and_warmup_pure():

@@ -38,6 +38,7 @@ from app.sms_queue.services import queue_service as qs
 from app.voice_dialer import carrier, replies
 
 logger = logging.getLogger(__name__)
+_EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
 
 IN_FLIGHT = ("DIALING", "RINGING", "ANSWERED")
 WAITING = ("HOLDING", "BRIDGING")
@@ -178,7 +179,8 @@ def rest_number(db: Session, tenant_id, number: str, days: int) -> dict:
 
 class NumberBook:
     """Our caller IDs right now: calls each made today (every dialer, outbound), its
-    cap for today (warm-up for new numbers) and which ones are resting."""
+    cap for today (warm-up for new numbers), which ones are resting and when each
+    last dialed (the rotation, see pick)."""
 
     def __init__(self, db: Session, s: ColdDialerSettings, now: datetime, fleet: list[str] | None = None):
         from app.voice_dialer import service as vs
@@ -188,11 +190,12 @@ class NumberBook:
         day0 = _day_start(now)
         self.used: dict[str, int] = {}
         self.first: dict[str, datetime] = {}
+        self.last: dict[str, datetime] = {}
         if self.fleet:
-            for n, today, first in (
+            for n, today, first, last in (
                 db.query(VoiceCallAttempt.from_number,
                          func.count(VoiceCallAttempt.id).filter(VoiceCallAttempt.created_at >= day0),
-                         func.min(VoiceCallAttempt.created_at))
+                         func.min(VoiceCallAttempt.created_at), func.max(VoiceCallAttempt.created_at))
                 .filter(VoiceCallAttempt.from_number.in_(self.fleet), VoiceCallAttempt.direction == "outbound",
                         VoiceCallAttempt.status != "CANCELLED")
                 .group_by(VoiceCallAttempt.from_number)
@@ -201,6 +204,8 @@ class NumberBook:
                 self.used[n] = int(today or 0)
                 if first:
                     self.first[n] = first
+                if last:
+                    self.last[n] = last
         self._cap_setting = int(s.number_daily_cap or schedule.NUMBER_CAP_DEFAULT)
         self._warmup = bool(s.warmup if s.warmup is not None else True)
         self._day0 = day0
@@ -217,10 +222,16 @@ class NumberBook:
 
     def use(self, n: str) -> None:
         self.used[n] = self.used.get(n, 0) + 1
+        newest = max(self.last.values(), default=_EPOCH)   # always the latest, even within one tick
+        self.last[n] = max(_now(), newest + timedelta(microseconds=1))
 
     def pick(self, state: str | None = None, avoid: str | None = None) -> str | None:
-        """Least-used number that is under its cap and not resting — from the client's
-        state when we have one there (a Texas lead sees a Texas area code), else any."""
+        """Rotation (Stan, 2026-12-15): the number that has rested longest — never
+        dialed first, then the oldest last dial (any dialer) — so our numbers take
+        turns 1, 2, 3 … last, 1 … and none dials back to back. Only numbers under
+        today's cap and not resting; from the client's state when we have one there
+        (a Texas lead sees a Texas area code), else any. Only a NEW person gets a
+        pick — someone we called before keeps their number (caller_id_for)."""
         from app.core.area_codes import state_of_number
 
         if not self.fleet:
@@ -230,7 +241,7 @@ class NumberBook:
             return None
         pool = [n for n in usable if state and state_of_number(n) == state.upper()] or usable
         pool = [n for n in pool if n != avoid] or pool
-        return min(pool, key=lambda n: self.used.get(n, 0))
+        return min(pool, key=lambda n: (self.last.get(n) or _EPOCH, n))
 
 
 def enabled_tenants(db: Session) -> list[str]:

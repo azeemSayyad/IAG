@@ -381,9 +381,11 @@ Manager on the Dialer when an admin put them on Power Dialer (or Both). Rules li
   `cold_leads.day_sets`; a rejected/busy call ends the day), each attempt an hour of THEIR day not tried before; 9 am–8 pm client time (all
   zones of the state) → **11 hourly slots**, not 12 (8 pm can't be dialed) → recycle
   queue (page: "Dial all again"). Voicemail (AMD always on) = hang up, next dial.
-- **Caller ID** (`engine.caller_id_for`, Stan 2026-12-11 — rotation removed): a new person gets a number
-  from their state (any if we have none there), least-used today, and then ALWAYS that number; replaced only
-  if it's no longer ours or resting. Their number at today's cap = they wait for tomorrow (`sticky_full`).
+- **Caller ID** (`engine.caller_id_for`, Stan 2026-12-11): a new person gets a number from their state (any
+  if we have none there) and then ALWAYS that number; replaced only if it's no longer ours or resting. Their
+  number at today's cap = they wait for tomorrow (`sticky_full`). **Numbers take turns** (Stan 2026-12-15,
+  `NumberBook.pick`): a new person gets the number whose last dial is oldest (never dialed first; under cap,
+  not resting) → 1, 2 … last, 1 …, never back to back; the Auto Dialer's `service._caller_id` uses the same order.
 - **Number protection + laws** (spam-flag research, 2026-11-24, migration 081): each caller ID has a
   daily cap (`number_daily_cap`, 50, max 200 — Stan 2026-12-10, migration 096; counts every dialer) with warm-up (new number 20/day →
   full cap over 14 days) and can be rested (`engine.NumberBook`, `POST /cold/numbers/rest`); a

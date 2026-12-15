@@ -879,22 +879,26 @@ def fleet_numbers() -> list[str]:
 
 def _caller_id(db: Session, tenant_id, lead: SmsLead) -> str | None:
     """The number the client texted (they recognise it) when it is one of our
-    calling numbers; else the least-used fleet number today, so the pool rotates
-    and no number gets flagged. Texting (Telnyx / Engage) and calling (SignalWire)
-    are different carriers now, so most clients hear a different number than the
-    one that texted them — Stan accepted that (2026-12-10)."""
+    calling numbers; else the next number in the rotation shared with the Power
+    Dialer (Stan, 2026-12-15): the one whose last dial is oldest (never dialed
+    first), so our numbers take turns and none dials back to back. Texting
+    (Telnyx / Engage) and calling (SignalWire) are different carriers now, so most
+    clients hear a different number than the one that texted them — Stan accepted
+    that (2026-12-10)."""
     fleet = fleet_numbers()
     if lead.dial_from and (lead.dial_from in fleet or (not fleet and carrier.simulating())):
         return lead.dial_from
     if not fleet:
         return "+15550000000" if carrier.simulating() else None
-    used = dict(
-        db.query(VoiceCallAttempt.from_number, func.count(VoiceCallAttempt.id))
-        .filter(VoiceCallAttempt.tenant_id == tenant_id, VoiceCallAttempt.created_at >= _today_start())
+    last = dict(
+        db.query(VoiceCallAttempt.from_number, func.max(VoiceCallAttempt.created_at))
+        .filter(VoiceCallAttempt.from_number.in_(fleet), VoiceCallAttempt.direction == "outbound",
+                VoiceCallAttempt.status != "CANCELLED")
         .group_by(VoiceCallAttempt.from_number)
         .all()
     )
-    return min(fleet, key=lambda n: used.get(n, 0))
+    epoch = datetime(1970, 1, 1, tzinfo=timezone.utc)
+    return min(fleet, key=lambda n: (last.get(n) or epoch, n))
 
 
 def _tick_lock(tenant_id) -> bool:
