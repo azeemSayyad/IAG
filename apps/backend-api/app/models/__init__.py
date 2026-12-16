@@ -18,6 +18,7 @@ from app.models.compliance import (
     DealEffectiveDateChange,
     DealDmiForm,
     UserSignature,
+    AgentCarrierMix,
 )
 from app.models.contact import Contact
 from app.models.site_login import SiteLogin
@@ -85,6 +86,7 @@ __all__ = [
     "DealEffectiveDateChange",
     "DealDmiForm",
     "UserSignature",
+    "AgentCarrierMix",
     "ExpenseCategory",
     "ExpenseItem",
     "ExpenseEntry",

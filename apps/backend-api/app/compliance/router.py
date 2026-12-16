@@ -727,6 +727,16 @@ async def submit_deal(
     from app.compliance.call_recordings import attach_to_deal
     await run_in_threadpool(attach_to_deal, db, deal)
 
+    # ACA sale: the AOR it should have, for the agent to confirm (app/compliance/aor.py).
+    def _stamp_aor():
+        from app.compliance import aor
+        aor.stamp(db, deal)
+        db.commit()
+    try:
+        await run_in_threadpool(_stamp_aor)
+    except Exception:
+        db.rollback()
+
     # Admins hear about every sale right away (owner, 2026-12-14): a 'sale'
     # notification + a live nudge to their open pages. Never blocks the deal.
     try:
@@ -1539,6 +1549,8 @@ def all_deals_today(
         "application_id": str(d.application_id) if d.application_id else None,
         "ffm_id": d.ffm_id,
         **_eff_fields(d),
+        "aor_status": d.aor_status,
+        "aor_text": d.aor_text,
         "aca_count": d.aca_count or 0,
         "dental_count": d.dental_count or 0,
         "vision_count": d.vision_count or 0,

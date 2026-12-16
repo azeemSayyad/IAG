@@ -135,6 +135,8 @@ html[data-mode="dark"] .trash-open b{background:rgba(240,110,98,.16);color:#F38B
 html[data-mode="dark"] .tl-list,html[data-mode="dark"] .tl-row{border-color:rgba(255,255,255,.1)}
 html[data-mode="dark"] .undo-bar{background:#2A303C}
 /* EAP deals carry a tag beside the carrier (carrier deals are the unmarked default) */
+.aor-tag{display:inline-flex;align-items:center;margin-left:6px;border-radius:6px;padding:2px 7px;font-size:.6875rem;font-weight:800;letter-spacing:.03em;white-space:nowrap}
+.aor-tag.review{background:#FEE2E2;color:#B91C1C}.aor-tag.nocm{background:#FEF3C7;color:#92400E}.aor-tag.wait{background:#E2E8F0;color:#475569}
 .src-pill{display:inline-flex;align-items:center;margin-left:6px;border-radius:6px;padding:2px 7px;font-size:.6875rem;font-weight:800;letter-spacing:.03em;background:rgba(46,125,91,.14);color:#23634A;white-space:nowrap}
 html[data-mode="dark"] .src-pill{background:rgba(111,207,155,.16);color:#8FE0B4}
 @media(max-width:1100px){.deal-summary{grid-template-columns:1fr 1fr}.deal-summary .bar-card{grid-column:1/-1}}
@@ -504,6 +506,19 @@ html[data-mode="dark"] #recPlayer{background:#1C2029;border-color:rgba(255,255,2
               </div>
             </div>
             <div class="mp-field">
+              <label for="fAor">AOR check</label>
+              <div class="filter-sel-wrap">
+                <select class="filter-sel" id="fAor">
+                  <option value="">AOR: any</option>
+                  <option value="review">AOR review (agent said No)</option>
+                  <option value="not_on_cm">Carrier not on CM</option>
+                  <option value="pending">Not answered yet</option>
+                  <option value="confirmed">AOR confirmed</option>
+                </select>
+                <svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>
+              </div>
+            </div>
+            <div class="mp-field">
               <label for="fRec">Recording</label>
               <div class="filter-sel-wrap">
                 <select class="filter-sel" id="fRec">
@@ -588,7 +603,9 @@ html[data-mode="dark"] #recPlayer{background:#1C2029;border-color:rgba(255,255,2
   let TOTALS = {};   // server totals for the range (approved deals only)
   // Client-side toolbar filters + sort + pagination over the loaded DEALS.
   var PAGE_SIZE = 40, PAGE = 1;
-  var FILTERS = { agent:'', carrier:'', state:'', status:'', coverage:'', rec:'', source:'', q:'', sort:'desc' };
+  var FILTERS = { agent:'', carrier:'', state:'', status:'', coverage:'', rec:'', source:'', aor:'', q:'', sort:'desc' };
+  // A bell alert links here with ?aor=review (AOR check, app/compliance/aor.py).
+  try{ var _aq = new URLSearchParams(location.search).get('aor'); if(_aq) FILTERS.aor = _aq; }catch(e){}
   // Edit is admin-only: hide the button for non-admins (the backend enforces it too).
   var IS_ADMIN = ['admin','tenant_admin','super_admin','head','dev'].indexOf(localStorage.getItem('ebRole')||'') !== -1;
   // Trash is narrower than Edit: the same roles the API accepts for it (no head managers).
@@ -787,6 +804,7 @@ html[data-mode="dark"] #recPlayer{background:#1C2029;border-color:rgba(255,255,2
     if(FILTERS.state) n++;
     if(FILTERS.rec) n++;
     if(FILTERS.source) n++;
+    if(FILTERS.aor) n++;
     var b=$('#moreBadge'); if(!b) return;
     if(n>0){ b.textContent=n; b.hidden=false; } else { b.hidden=true; }
   }
@@ -806,6 +824,7 @@ html[data-mode="dark"] #recPlayer{background:#1C2029;border-color:rgba(255,255,2
       if(FILTERS.coverage==='dental' && !((d.dental_count||0)>0)) return false;
       if(FILTERS.coverage==='vision' && !((d.vision_count||0)>0)) return false;
       if(FILTERS.source && (isEap(d)?'eap':'carrier') !== FILTERS.source) return false;
+      if(FILTERS.aor && d.aor_status !== FILTERS.aor) return false;
       if(FILTERS.rec==='rec' && !d.recording_id) return false;
       if(FILTERS.rec==='norec' && d.recording_id) return false;
       if(q){
@@ -879,6 +898,11 @@ html[data-mode="dark"] #recPlayer{background:#1C2029;border-color:rgba(255,255,2
     }
   }
 
+  function aorTag(d){
+    if(d.aor_status==='review') return '<span class="aor-tag review" title="Agent said HealthSherpa does not show this AOR: '+esc(d.aor_text||'')+'">AOR REVIEW</span>';
+    if(d.aor_status==='not_on_cm') return '<span class="aor-tag nocm" title="'+esc(d.aor_text||'')+'">CARRIER NOT ON CM</span>';
+    return '';
+  }
   function renderTable(deals, offset){
     offset = offset||0;
     $('#dealsBody').innerHTML = deals.map(function(d,i){
@@ -886,7 +910,7 @@ html[data-mode="dark"] #recPlayer{background:#1C2029;border-color:rgba(255,255,2
         + '<td class="mono">'+(offset+i+1)+'</td>'
         + '<td><strong>'+esc(d.agent_name||'—')+'</strong></td>'
         + '<td class="lead-cell"><div class="lead-name">'+esc(d.customer_name||'—')+'</div><div class="lead-sub">'+esc(d.customer_phone||'—')+(d.state?' · '+esc(d.state):'')+'</div></td>'
-        + '<td>'+esc(d.carrier||'—')+(isEap(d)?'<span class="src-pill">EAP</span>':'')+'</td>'
+        + '<td>'+esc(d.carrier||'—')+(isEap(d)?'<span class="src-pill">EAP</span>':'')+aorTag(d)+'</td>'
         + '<td class="cov">'+covCell(d)+'</td>'
         + '<td class="status-cell">'+statusSelect(d)+'<div class="status-date">'+dateInline(d.created_at)+'</div></td>'
         + '<td class="rec-cell">'+recCell(d)+'</td>'
@@ -1261,6 +1285,7 @@ html[data-mode="dark"] #recPlayer{background:#1C2029;border-color:rgba(255,255,2
   }
   bindFilter('fAgent','agent'); bindFilter('fCarrier','carrier'); bindFilter('fState','state');
   bindFilter('fStatus','status'); bindFilter('fCoverage','coverage'); bindFilter('fRec','rec'); bindFilter('fSource','source');
+  bindFilter('fAor','aor'); if(FILTERS.aor && $('#fAor')) $('#fAor').value = FILTERS.aor;
   // Sort is a single toggle button (Newest first ⇄ Oldest first).
   var sortBtn=$('#fSortBtn');
   if(sortBtn) sortBtn.addEventListener('click', function(){
@@ -1270,8 +1295,8 @@ html[data-mode="dark"] #recPlayer{background:#1C2029;border-color:rgba(255,255,2
   setSortUI();
   var clearBtn=$('#fClear');
   if(clearBtn) clearBtn.addEventListener('click', function(){
-    FILTERS={ agent:'', carrier:'', state:'', status:'', coverage:'', rec:'', source:'', q:'', sort:'desc' };
-    ['fAgent','fCarrier','fState','fStatus','fCoverage','fRec','fSource'].forEach(function(id){ var e=$('#'+id); if(e) e.value=''; });
+    FILTERS={ agent:'', carrier:'', state:'', status:'', coverage:'', rec:'', source:'', aor:'', q:'', sort:'desc' };
+    ['fAgent','fCarrier','fState','fStatus','fCoverage','fRec','fSource','fAor'].forEach(function(id){ var e=$('#'+id); if(e) e.value=''; });
     setSortUI();
     ['#searchBox','#dealSearch'].forEach(function(sel){ var e=$(sel); if(e) e.value=''; });
     PAGE=1; applyAndRender();
@@ -1342,6 +1367,8 @@ html[data-mode="dark"] #recPlayer{background:#1C2029;border-color:rgba(255,255,2
     ['Submitted (ET)', function(d){ return d.submitted_at ? fmtLong(d.submitted_at) : ''; }],
     ['Last updated (ET)', function(d){ return d.updated_at ? fmtLong(d.updated_at) : ''; }],
     ['FFM ID', function(d){ return d.ffm_id; }],
+    ['AOR check', function(d){ return ({pending:'Not answered', confirmed:'Confirmed', review:'AOR REVIEW', not_on_cm:'CARRIER NOT ON CM'})[d.aor_status] || ''; }],
+    ['AOR expected', function(d){ return d.aor_text; }],
     ['Effective date', function(d){ return d.effective_date; }],
     ['Coverage year', function(d){ return d.coverage_year; }],
     ['Effective date set by', function(d){ return d.effective_date_source; }],
@@ -1384,6 +1411,6 @@ html[data-mode="dark"] #recPlayer{background:#1C2029;border-color:rgba(255,255,2
 <script>(function(){var b=document.getElementById("menuToggle"),s=document.getElementById("sidebar"),o=document.getElementById("sbOverlay");if(!b||!s)return;function open(){s.classList.add("open");if(o)o.classList.add("open");}function close(){s.classList.remove("open");if(o)o.classList.remove("open");}b.addEventListener("click",function(e){e.stopPropagation();s.classList.contains("open")?close():open();});if(o)o.addEventListener("click",close);document.addEventListener("keydown",function(e){if(e.key==="Escape")close();});})();</script>
 <script src="rec-player.js?v=1"></script>
 <script src="effective-date.js?v=1"></script>
-<script src="dmi.js?v=3"></script>
+<script src="dmi.js?v=4"></script>
 </body>
 </html>

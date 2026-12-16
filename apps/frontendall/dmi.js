@@ -52,7 +52,17 @@
     + '.dmi-err{color:#B91C1C;font-size:.82rem;margin:8px 0 0}'
     + '.dmi-people button{display:block;width:100%;text-align:left;margin:0 0 8px;padding:10px 12px;border:1.5px solid #CBD5E1;border-radius:10px;background:#fff;font:inherit;cursor:pointer}'
     + '.dmi-people button.on{border-color:#1E3A8A;background:#EEF2FF}'
-    + '.dmi-miss{margin:6px 0 0;padding-left:18px;font-size:.9rem}';
+    + '.dmi-miss{margin:6px 0 0;padding-left:18px;font-size:.9rem}'
+    + '.dmi-btns.off{opacity:.45;filter:grayscale(1);pointer-events:none}'
+    + '.dmi-status{font-size:.82rem;font-weight:700;margin:0 0 6px}.dmi-status.ok{color:#15803D}.dmi-status.warn{color:#B45309}.dmi-status.bad{color:#B91C1C}'
+    + '.dmi-aor-btn{margin:0 0 14px;height:40px;padding:0 18px;border-radius:10px;border:none;background:#B45309;color:#fff;font:inherit;font-weight:700;cursor:pointer}'
+    + '.aor-row{display:grid;grid-template-columns:130px 1fr;border:1px solid #E2E8F0;border-radius:10px;margin:12px 0 16px;font-size:.9rem}'
+    + '.aor-row div{padding:12px 14px}.aor-row div:first-child{color:#334155;font-weight:600;border-right:1px solid #E2E8F0}'
+    + '.aor-q{font-weight:700;font-size:1rem;margin:0 0 12px}'
+    + '.aor-acts{display:grid;grid-template-columns:1fr 1fr;gap:10px}'
+    + '.aor-yes{height:44px;border:none;border-radius:10px;background:#16A34A;color:#fff;font:inherit;font-weight:700;cursor:pointer}'
+    + '.aor-no{height:44px;border:1.5px solid #DC2626;border-radius:10px;background:#fff;color:#DC2626;font:inherit;font-weight:700;cursor:pointer}'
+    + '.aor-yes[disabled],.aor-no[disabled]{opacity:.5;cursor:wait}';
 
   function css(){
     if (document.getElementById('dmi-css')) return;
@@ -96,13 +106,13 @@
   function api(){ return window.__ebAPI; }
 
   // ── modal helper ────────────────────────────────────────────────────────────
-  function modal(html, wire){
+  function modal(html, wire, required){
     return new Promise(function(resolve){
       var ov = document.createElement('div'); ov.className = 'dmi-ov';
       ov.innerHTML = '<div class="dmi-m" role="dialog" aria-modal="true">'+html+'</div>';
       document.body.appendChild(ov);
       function done(v){ ov.remove(); resolve(v); }
-      ov.addEventListener('click', function(e){ if (e.target === ov) done(null); });
+      if (!required) ov.addEventListener('click', function(e){ if (e.target === ov) done(null); });
       var c = ov.querySelector('[data-x="cancel"]'); if (c) c.onclick = function(){ done(null); };
       wire(ov.querySelector('.dmi-m'), done);
       var f = ov.querySelector('input'); if (f) setTimeout(function(){ f.focus(); }, 30);
@@ -264,6 +274,44 @@
     Promise.resolve(api().get('/auth/me')).catch(function(){}).then(go);
   }
 
+  // ── AOR check (CM + AOR spec): required, no X / Cancel ─────────────────────
+  function aorModal(aor){
+    var notOnCm = aor.basis === 'not_on_cm';
+    var html = notOnCm
+      ? '<h3>Carrier not on your carrier mix</h3>'
+        + '<p class="aor-q" style="font-weight:600;margin-top:10px">'+esc(aor.text)+'</p>'
+        + '<p class="dmi-err" data-aor="err" hidden></p>'
+        + '<div class="dmi-acts"><button type="button" class="dmi-go" data-aor="okay">Okay</button></div>'
+      : '<h3>Check your agent of record</h3>'
+        + '<p class="for">Open this client in HealthSherpa → Exchange data → <b>Agent of record</b>.</p>'
+        + '<div class="aor-row"><div>Agent of record</div><div>'+esc(aor.text)+'</div></div>'
+        + '<p class="aor-q">Does your HealthSherpa account show this AOR?</p>'
+        + '<div class="aor-acts"><button type="button" class="aor-yes" data-aor="yes">Yes, it matches</button>'
+        + '<button type="button" class="aor-no" data-aor="no">No</button></div>'
+        + '<p class="dmi-err" data-aor="err" hidden></p>';
+    return modal(html, function(m, done){
+      var err = m.querySelector('[data-aor="err"]');
+      Array.prototype.forEach.call(m.querySelectorAll('[data-aor="yes"],[data-aor="no"],[data-aor="okay"]'), function(b){
+        b.onclick = function(){
+          var ans = b.getAttribute('data-aor');
+          Array.prototype.forEach.call(m.querySelectorAll('button'), function(x){ x.disabled = true; });
+          err.hidden = true;
+          api().post('/compliance/deals/'+encodeURIComponent(aor.deal_id)+'/aor', { answer: ans })
+            .then(function(r){
+              if (ans !== 'no') return done(r);
+              m.innerHTML = '<h3>Thanks — noted</h3><p class="for" style="font-size:.95rem;color:#0F172A">Your sale is logged. An admin has been notified to help fix the AOR.</p>'
+                + '<div class="dmi-acts"><button type="button" class="dmi-go" data-aor="close">OK</button></div>';
+              m.querySelector('[data-aor="close"]').onclick = function(){ done(r); };
+            })
+            .catch(function(e){
+              Array.prototype.forEach.call(m.querySelectorAll('button'), function(x){ x.disabled = false; });
+              err.textContent = errText(e).text || 'Could not save. Try again.'; err.hidden = false;
+            });
+        };
+      });
+    }, true);
+  }
+
   // ── the card ────────────────────────────────────────────────────────────────
   function mount(el, opts){
     opts = opts || {}; css();
@@ -273,12 +321,22 @@
       var forms = (info && info.forms) || [
         {key:'income', title:'Income Verification', asks_income:true},
         {key:'loss_of_coverage', title:'Loss of Coverage'}, {key:'medicare_medicaid', title:'Medicare & Medicaid'}];
+      var aor = info && info.aor, aorLock = !!(info && info.locked);
+      var status = '';
+      if (aor && aor.needed && aor.answered){
+        status = aor.status === 'confirmed' ? '<p class="dmi-status ok">✓ Sale logged · AOR confirmed</p>'
+          : aor.status === 'review' ? '<p class="dmi-status bad">Sale logged · AOR sent to an admin for review</p>'
+          : '<p class="dmi-status warn">Sale logged · carrier not on the carrier mix (admin to confirm)</p>';
+      } else if (opts.dealId && !opts.locked && info && !aorLock) status = '<p class="dmi-status ok">✓ Sale logged</p>';
       var h = '<div class="dmi-card'+(opts.locked||!opts.dealId?' locked':'')+'"><span class="dmi-new">NEW</span>'
+        + status
         + '<div class="dmi-eyebrow">— Only if the Marketplace asks for documents</div>'
         + '<div class="dmi-title">DMI forms</div>'
         + '<p class="dmi-sub">'+(opts.locked||!opts.dealId ? 'No DMI options yet — they unlock once the sale is logged.'
-            : 'Click one. It fills itself in from the saved deal and downloads as a PDF.')+'</p>'
-        + '<div class="dmi-btns">'+forms.map(function(f){
+            : aorLock ? 'Answer the agent-of-record check first — then these unlock.'
+            : 'If the Marketplace asks for documents, click a form. It fills itself in and downloads as a PDF. Otherwise, you\'re done.')+'</p>'
+        + (aorLock ? '<button type="button" class="dmi-aor-btn" data-dmi-aor>Check agent of record</button>' : '')
+        + '<div class="dmi-btns'+(aorLock?' off':'')+'">'+forms.map(function(f){
             return '<button type="button" class="dmi-btn" data-dmi="'+f.key+'"'+(busy===f.key?' disabled':'')+'>⬇ '+esc(f.title)
               + '<small>'+(busy===f.key ? 'Working…' : (f.asks_income ? 'asks for income' : 'instant'))+'</small></button>';
           }).join('')+'</div>';
@@ -293,7 +351,16 @@
     function load(){
       if (!opts.dealId || opts.locked) return Promise.resolve(render());
       return api().get('/compliance/deals/'+encodeURIComponent(opts.dealId)+'/dmi?_='+Date.now())
-        .then(function(r){ info = r; render(); }).catch(function(){ render(); });
+        .then(function(r){
+          info = r; render();
+          if (opts.autoAor && info.locked && info.aor && info.aor.needed){ opts.autoAor = false; askAor(); }
+        }).catch(function(){ render(); });
+    }
+    var asking = false;
+    function askAor(){
+      if (asking || !info || !info.aor || !info.aor.needed) return;
+      asking = true;
+      aorModal(info.aor).then(function(){ asking = false; return load(); });
     }
 
     function run(key){
@@ -332,11 +399,13 @@
 
     el.addEventListener('click', function(e){
       if (e.target.closest('[data-dmi-sig]')){ editSignature().then(load); return; }
-      var b = e.target.closest('[data-dmi]'); if (!b || !info || busy) return;
+      if (e.target.closest('[data-dmi-aor]')){ askAor(); return; }
+      var b = e.target.closest('[data-dmi]'); if (!b || !info || busy || info.locked) return;
       run(b.getAttribute('data-dmi'));
     });
     load();
-    return { reload: load, setDeal: function(id){ opts.dealId = id; opts.locked = false; return load(); } };
+    return { reload: load, setDeal: function(id, o){ opts.dealId = id; opts.locked = false;
+      opts.autoAor = !!(o && o.autoAor); return load(); } };
   }
 
   window.DMI = { mount: mount, editSignature: editSignature };

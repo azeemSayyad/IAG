@@ -142,6 +142,15 @@ class Deal(Base):
     customer_last_name = Column(String(120), nullable=True)
     dmi_income = Column(Integer, nullable=True)          # whole dollars, annual household
     dmi_ssn_last4 = Column(String(4), nullable=True)
+    # AOR check at Log Sale (app/compliance/aor.py, migration 107). Set for ACA sales:
+    # the AOR the deal should have + the agent's answer. NULL = no check (older deals,
+    # no ACA). aor_status: pending | confirmed | review (answered No) | not_on_cm.
+    aor_status = Column(String(20), nullable=True)
+    aor_basis = Column(String(20), nullable=True)
+    aor_source = Column(String(10), nullable=True)
+    aor_text = Column(Text, nullable=True)
+    aor_answered_by = Column(UUID(as_uuid=True), nullable=True)
+    aor_answered_at = Column(DateTime(timezone=True), nullable=True)
     # Trash (All Deals -> admin delete). Set = the sale is in Trash: it is hidden
     # from EVERY Deal query by core/database.py, so it stops counting toward
     # commissions and the weekly tier until an admin restores it. Never hard-deleted.
@@ -219,6 +228,21 @@ class UserSignature(Base):
     png = Column(LargeBinary, nullable=False)
     updated_at = Column(DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc),
                         onupdate=lambda: datetime.now(timezone.utc))
+
+
+class AgentCarrierMix(Base):
+    """One uploaded version of an agent's carrier mix: which carriers they sell in
+    which state, and how (HealthSherpa AOR / Direct Appointment / Not available).
+    The newest row per user is live; older ones stay as history (migration 107)."""
+    __tablename__ = "agent_carrier_mixes"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    tenant_id = Column(UUID(as_uuid=True), ForeignKey("tenants.id"), nullable=False)
+    user_id = Column(UUID(as_uuid=True), ForeignKey("users.id"), nullable=False, index=True)
+    rows = Column(JSONB, nullable=False)
+    filename = Column(String(255), nullable=True)
+    uploaded_by = Column(UUID(as_uuid=True), ForeignKey("users.id"), nullable=True)
+    uploaded_at = Column(DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc))
 
 
 class DealApprovalLog(Base):

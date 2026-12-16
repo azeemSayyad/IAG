@@ -16,7 +16,7 @@ from fastapi import APIRouter, Body, Depends, HTTPException
 from fastapi.responses import JSONResponse, Response
 from sqlalchemy.orm import Session
 
-from app.compliance import dmi
+from app.compliance import aor, dmi
 from app.compliance.router import _ensure_agent_scope
 from app.core.database import get_db
 from app.core.deps import get_current_active_user, get_tenant_id, get_user_from_header_or_query
@@ -39,6 +39,11 @@ def _deal(db: Session, tenant_id, user: User, deal_id: UUID) -> Deal:
         raise HTTPException(status_code=404, detail="Deal not found")
     _ensure_agent_scope(db, user, deal.agent_id)
     return deal
+
+
+def _unlocked(db: Session, deal: Deal) -> None:
+    if aor.locked(db, deal):
+        raise HTTPException(status_code=409, detail="Answer the agent-of-record check first.")
 
 
 def _missing_labels(keys) -> list[str]:
@@ -107,6 +112,8 @@ def deal_dmi(deal_id: UUID, db: Session = Depends(get_db), tenant_id: str = Depe
                        "primary": i == 0, "ffm_id": d.ffm_id, "income": d.dmi_income, "forms": need})
     owner_user, _ = dmi.owner(db, deal)
     return {
+        "aor": aor.view(db, deal),
+        "locked": aor.locked(db, deal),
         "forms": [{"key": f.key, "title": f.title, "asks_income": f.asks_income, "asks_ssn": f.asks_ssn}
                   for f in dmi.FORMS.values()],
         "people": people,
@@ -125,6 +132,7 @@ def prepare(deal_id: UUID, form_key: str, body: dict = Body(default={}), db: Ses
     then say whether the form can be made."""
     form = _form(form_key)
     deal = _deal(db, tenant_id, user, deal_id)
+    _unlocked(db, deal)
     if form.asks_income and body.get("income") not in (None, ""):
         try:
             income = int(round(float(str(body["income"]).replace(",", "").replace("$", ""))))
@@ -156,6 +164,7 @@ def download(deal_id: UUID, form_key: str, db: Session = Depends(get_db),
     tenant_id = str(user.tenant_id)   # a download link carries the token, not the tenant header
     form = _form(form_key)
     deal = _deal(db, tenant_id, user, deal_id)
+    _unlocked(db, deal)
     vals = dmi.values(db, deal)
     miss = dmi.missing(form, vals)
     if miss:   # never a half-filled PDF
@@ -167,3 +176,40 @@ def download(deal_id: UUID, form_key: str, db: Session = Depends(get_db),
         "Content-Disposition": f'attachment; filename="{dmi.file_name(form, vals)}"',
         "Cache-Control": "no-store",
     })
+
+
+# ── AOR check (app/compliance/aor.py) ─────────────────────────────────────────
+
+@router.get("/deals/{deal_id}/aor")
+def get_aor(deal_id: UUID, db: Session = Depends(get_db), tenant_id: str = Depends(get_tenant_id),
+            user: User = Depends(get_current_active_user)):
+    return aor.view(db, _deal(db, tenant_id, user, deal_id))
+
+
+@router.post("/deals/{deal_id}/aor")
+async def answer_aor(deal_id: UUID, body: dict = Body(...), db: Session = Depends(get_db),
+                     tenant_id: str = Depends(get_tenant_id), user: User = Depends(get_current_active_user)):
+    """The pop-up's answer: yes | no | okay (not-on-carrier-mix version). Saved on every
+    deal of the application; No alerts admins in the bell."""
+    from fastapi.concurrency import run_in_threadpool
+
+    def work():
+        deal = _deal(db, tenant_id, user, deal_id)
+        try:
+            status, alert = aor.answer(db, deal, str(body.get("answer") or "").strip().lower(), user)
+        except LookupError as exc:
+            raise HTTPException(status_code=404, detail=str(exc))
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc))
+        db.commit()
+        return aor.view(db, deal), alert
+
+    view, alert = await run_in_threadpool(work)
+    if alert:
+        from app.realtime.websocket import emit_to_user_room
+        for uid in alert:
+            try:
+                await emit_to_user_room(uid, "notification", {"kind": "aor_review"})
+            except Exception:
+                pass
+    return view

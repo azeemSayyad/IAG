@@ -204,3 +204,103 @@ def agent_document_file(doc_id: str, download: int = Query(0), db: Session = Dep
 def agent_onboarding_file(user_id: str, field: str, download: int = Query(0), db: Session = Depends(get_db),
                           user: User = Depends(_file_user)):
     return _file_response(documents.open_onboarding(db, str(user.tenant_id), user_id, field), bool(download))
+
+
+# ── Carrier mix (CM button; app/compliance/aor.py) ────────────────────────────
+
+def _cm_target(db: Session, tenant_id: str, user_id: str) -> User:
+    u = db.query(User).filter(User.tenant_id == tenant_id, User.id == user_id).first()
+    if not u:
+        raise HTTPException(status_code=404, detail="Not found")
+    return u
+
+
+@router.get("/agents-admin/agents/{user_id}/carrier-mix")
+def carrier_mix(user_id: str, db: Session = Depends(get_db), tenant_id: str = Depends(get_tenant_id),
+                _u: User = Depends(_require_owner)):
+    from app.compliance import aor
+    _cm_target(db, tenant_id, user_id)
+    live = aor.current(db, tenant_id, user_id)
+    return {"rows": [{**r, "label": aor.BASIS_LABELS.get(r["sales_basis"], r["sales_basis"]),
+                      "in_dropdown": r["carrier"] in aor.ACA_CARRIERS}
+                     for r in (live.rows if live else [])],
+            "versions": aor.versions(db, tenant_id, user_id), "carriers": aor.ACA_CARRIERS}
+
+
+@router.post("/agents-admin/agents/{user_id}/carrier-mix/preview")
+async def carrier_mix_preview(user_id: str, file: UploadFile = File(...), db: Session = Depends(get_db),
+                              tenant_id: str = Depends(get_tenant_id), _u: User = Depends(_require_owner)):
+    """Read the CSV and show what would be saved (nothing is saved)."""
+    from app.compliance import aor
+    await _run(_cm_target, db, tenant_id, user_id)
+    return aor.parse_csv(await file.read(2_000_001))
+
+
+@router.post("/agents-admin/agents/{user_id}/carrier-mix")
+async def carrier_mix_save(user_id: str, file: UploadFile = File(...), db: Session = Depends(get_db),
+                           tenant_id: str = Depends(get_tenant_id), user: User = Depends(_require_owner)):
+    """Save = the new live carrier mix; the old one stays in the history."""
+    from app.compliance import aor
+    data, name = await file.read(2_000_001), file.filename
+
+    def work():
+        _cm_target(db, tenant_id, user_id)
+        got = aor.parse_csv(data)
+        if got["errors"]:
+            raise HTTPException(status_code=422, detail="Fix the file first: " + " ".join(got["errors"][:5]))
+        aor.save(db, tenant_id, user_id, got["rows"], name, user.id)
+        _audit(tenant_id, user, "carrier_mix_uploaded", {"agent_user_id": user_id, "rows": len(got["rows"])},
+               resource_type="carrier_mix")
+        return carrier_mix(user_id, db=db, tenant_id=tenant_id, _u=user)
+    return await _run(work)
+
+
+@router.get("/agents-admin/carrier-mix/template.csv")
+def carrier_mix_template(_u: User = Depends(_file_user)):
+    from app.compliance import aor
+    return Response(aor.TEMPLATE, media_type="text/csv",
+                    headers={"Content-Disposition": 'attachment; filename="carrier_mix_template.csv"'})
+
+
+@router.get("/agents-admin/carrier-mix/{mix_id}.csv")
+def carrier_mix_file(mix_id: str, db: Session = Depends(get_db), user: User = Depends(_file_user)):
+    from app.compliance import aor
+    from app.models.compliance import AgentCarrierMix
+    m = db.query(AgentCarrierMix).filter(AgentCarrierMix.tenant_id == user.tenant_id,
+                                         AgentCarrierMix.id == mix_id).first()
+    if not m:
+        raise HTTPException(status_code=404, detail="Not found")
+    owner = db.query(User).filter(User.id == m.user_id).first()
+    who = "".join(ch for ch in f"{owner.first_name or ''}{owner.last_name or ''}" if ch.isalnum()) if owner else "agent"
+    day = m.uploaded_at.strftime("%Y-%m-%d") if m.uploaded_at else ""
+    return Response(aor.to_csv(m.rows or []), media_type="text/csv",
+                    headers={"Content-Disposition": f'attachment; filename="CarrierMix_{who}_{day}.csv"'})
+
+
+@router.post("/agents-admin/agents/{user_id}/carrier-mix/rows")
+def carrier_mix_save_rows(user_id: str, body: dict = Body(...), db: Session = Depends(get_db),
+                          tenant_id: str = Depends(get_tenant_id), user: User = Depends(_require_owner)):
+    """Admin edits in the CM panel (Stan: agents' carriers change constantly): the edited
+    rows go through the same checks as an upload and become the new live version."""
+    import csv
+    import io
+
+    from app.compliance import aor
+    _cm_target(db, tenant_id, user_id)
+    rows = body.get("rows") or []
+    if not isinstance(rows, list) or not rows:
+        raise HTTPException(status_code=422, detail="Add at least one row.")
+    buf = io.StringIO()
+    w = csv.writer(buf)
+    w.writerow(["state", "carrier", "sales_basis"])
+    for r in rows[: aor.MAX_ROWS + 1]:
+        basis = str(r.get("sales_basis") or "")
+        w.writerow([str(r.get("state") or "").strip(), str(r.get("carrier_in_file") or r.get("carrier") or "").strip(),
+                    aor.BASIS_LABELS.get(basis, basis)])
+    got = aor.parse_csv(buf.getvalue().encode())
+    if got["errors"]:
+        raise HTTPException(status_code=422, detail=" ".join(got["errors"][:5]))
+    aor.save(db, tenant_id, user_id, got["rows"], "Edited in the portal", user.id)
+    _audit(tenant_id, user, "carrier_mix_edited", {"agent_user_id": user_id, "rows": len(got["rows"])},
+           resource_type="carrier_mix")
+    return carrier_mix(user_id, db=db, tenant_id=tenant_id, _u=user)

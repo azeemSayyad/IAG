@@ -16,8 +16,10 @@
   <script src="services/api.js?v=13"></script>
   <script src="services/error-boundary.js?v=31"></script>
   <script src="effective-date.js?v=1"></script>
-  <script src="dmi.js?v=3"></script>
+  <script src="dmi.js?v=4"></script>
 <style>
+  /* After Log Sale the button is spent: look it (no second submit). */
+  .btn-step.next.logged,.btn-step.next.logged:hover{background:#94A3B8;box-shadow:none;transform:none;cursor:default}
   .ch-prog{display:flex;gap:14px}
   /* Required-field marker — every field except Apt / Unit # and Social */
   .req{color:#A3525C;font-weight:800}
@@ -794,8 +796,9 @@
     if(rows.length && !rows.some(r=>r.failed)){
       if(window.__ebWrapEnd) window.__ebWrapEnd();   // done wrapping -> clear the Wrapping KPI
       const saved = rows.find(r=>r.id);
-      if(saved && DMI_CARD) DMI_CARD.setDeal(saved.id);
+      if(saved && DMI_CARD) DMI_CARD.setDeal(saved.id, { autoAor: true });   // ACA sale: AOR pop-up first
       btn.disabled = true;                            // logged — no second submit
+      btn.classList.add('logged'); btn.innerHTML = 'Sale logged ✓';
       const done = $('#btnDone'); done.style.display = '';
       done.onclick = function(){ window.location.href = '/sms/#/queue?autoJoin=1'; };
     }

@@ -265,8 +265,20 @@ date; name / NPN / signature = the agent the deal is LOGGED UNDER. Signature = t
 PNG in `user_signatures`, asked on the agent's first DMI, changeable in Settings → Profile. Pop-up answers saved on the deal
 (`dmi_income`, `dmi_ssn_last4`, missing `customer_dob`); only SSN last 4 ever printed; missing fields = list, never a
 half-filled PDF. Download = GET `…/dmi/<form>.pdf?token=` (Content-Disposition attachment); `deal_dmi_forms` records
-which / who / when, the PDF is not stored. AOR pop-up (separate spec) NOT built: the card unlocks on Log Sale.
+which / who / when, the PDF is not stored. Locked until the AOR check below is answered (409 server-side).
 Tests: `tests/unit/test_dmi_forms.py`.
+
+## Carrier mix (CM) + AOR check — `app/compliance/aor.py`, `components/CarrierMixDrawer.tsx` (2026-12-16, migration 107)
+
+Agents page **CM** button (super_admin + head): upload CSV (state, carrier, sales_basis) → preview → Save, or edit rows in
+place (Stan: carriers change constantly); every save = new version in `agent_carrier_mixes`, newest is live. CM files use full
+carrier names — `aor.dropdown_carrier` maps them onto the Add Deal ACA dropdown by keyword (Anthem before Blue Cross → BCBS);
+names that map to nothing are kept but never match. ACA sale → `aor.stamp` saves `deals.aor_text` + `aor_status=pending`:
+HealthSherpa AOR = "HealthSherpa referral - submitted by {name} (NPN: {npn})", Direct = "{name} (NPN: {npn})", not listed /
+Not available = not_on_cm (Okay only); no CM = the EAP box decides. Name/NPN = deal owner. One required pop-up per application
+(dmi.js, auto-opens after Log Sale, "Check agent of record" on saved deals): Yes = confirmed, No = review (red AOR REVIEW tag
++ bell `aor_review` to admins), Okay = not_on_cm (tag only — Stan). No ACA / older deals: no check. All Deals filter `?aor=`.
+Tests: `tests/unit/test_carrier_mix_aor.py`.
 
 ## Sale alerts for admins (2026-12-14)
 

@@ -13,6 +13,7 @@ import { useMonitor } from "../components/ListenIn";
 import RecordingPlayer, { useRecordingSrc } from "../components/RecordingPlayer";
 import AudioPlayer from "../components/AudioPlayer";
 import { Drawer } from "../components/Drawer";
+import { CarrierMixDrawer } from "../components/CarrierMixDrawer";
 
 type Period = "today" | "yesterday" | "week" | "month" | "custom";
 type PeriodSel = { period: Period; from: string; to: string };
@@ -592,6 +593,7 @@ export default function Agents() {
   const [q, setQ] = useState("");
   const [open, setOpen] = useState<string | null>(null);
   const [docsFor, setDocsFor] = useState<{ id: string; name: string } | null>(null);
+  const [cmFor, setCmFor] = useState<{ id: string; name: string } | null>(null);
   const [logoutFor, setLogoutFor] = useState<Row | null>(null);
   const [note, setNote] = useState("");
   const [now, setNow] = useState(Date.now());
@@ -744,6 +746,8 @@ export default function Agents() {
                         <ListenButton row={r} available={list.listen_available} />
                         <button className={`${btnGhost} whitespace-nowrap`} title="Hiring documents: add and download"
                           onClick={() => setDocsFor({ id: r.user_id, name: r.name })}>📁 Docs</button>
+                        <button className={`${btnGhost} whitespace-nowrap`} title="Carrier mix: which carriers they sell where — decides the AOR check at Log Sale"
+                          onClick={() => setCmFor({ id: r.user_id, name: r.name })}>CM</button>
                         {r.logout_pending_at ? (
                           <>
                             <button className={`${btnGhost} whitespace-nowrap`} title="They'll be logged out when their call is over: keep them signed in"
@@ -777,6 +781,7 @@ export default function Agents() {
 
       <AgentDrawer userId={open} qs={qs} periodLabel={periodLabel} onClose={() => setOpen(null)} now={now} />
       <DocumentsDrawer who={docsFor} onClose={() => setDocsFor(null)} />
+      <CarrierMixDrawer who={cmFor} onClose={() => setCmFor(null)} />
       <LogoutDialog row={logoutFor} onClose={() => setLogoutFor(null)}
         onDone={(m) => { setLogoutFor(null); setNote(m); load(); }} />
     </div>
