@@ -162,6 +162,11 @@ pages, `prefs-extras.js` / `services/error-boundary.js` (injected links), and
   optional `message` ≤ 300 → `admin_logout`: `qs.leave` + break closed + `drop_line`; refused while
   they're on a call). The agent gets a popup on Lead Manager (`voice:logged_out` to the **agent**
   room — `to:"user"` reaches only one socket) and a bell notification. Tests in `test_inbound_calls.py`.
+- **One tab holds the headset line** (2026-12-16, migration 108 `sms_queue_agents.voice_line_tab`): two tabs of
+  one agent hung each other's line up every ~4 s → calls with no audio. `voice.ts` sends a per-page-load `tab` id on
+  `POST /voice/dialer/line` (and on the answer URL `t=`); another tab gets 409 `line_elsewhere` (dock: "open in
+  another tab or device" + **Use this tab** = `take`), signs its SDK out, re-checks every 10 s, and its `on:false`
+  never drops the other tab's line. No tab id (old page) = old rule, newest takes it. Tests in `test_inbound_calls.py`.
 - Never run the synchronous dialer DB code directly in an `async` route — use the
   threadpool (`_run`). Doing that once froze the whole app.
 - Without Telnyx keys (non-production) a simulator plays the carrier for testing.

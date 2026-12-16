@@ -545,3 +545,57 @@ def test_auto_dialer_gate_drops_no_verdict_and_unknown(env, monkeypatch):
     lead2, att2 = _auto_call(env, "+13055550913")
     service.on_call_event(env.db, att2, {"status": "unknown", "uuid": att2.call_uuid})
     assert att2.status == "MACHINE" and att2.agent_user_id is None and att2.call_uuid in env.hangups
+
+
+# ---- One tab holds the line (2026-12-16) ---------------------------------------------
+# Two tabs of one agent each opened the line and hung the other's up every ~4 s:
+# calls reached the agent with no audio. The line now belongs to one tab.
+
+def test_line_belongs_to_one_tab(env, monkeypatch):
+    rung = []
+    monkeypatch.setattr(service.carrier, "dial_browser", lambda uid, answer_url, event_url: rung.append(answer_url))
+    u, a = env.agent("Tab", line=False)
+    uid = str(u.id)
+
+    # Tab A opens the line: rung with its tab id, the answer takes the line.
+    service.open_line(env.db, env.tenant, uid, "tab-A")
+    assert "t=tab-A" in rung[-1] and "x=1" not in rung[-1]
+    service.on_agent_line(env.db, uid, "leg-1", tab="tab-A")
+    assert a.voice_leg_uuid == "leg-1" and a.voice_line_tab == "tab-A"
+
+    # Tab B is refused before anything rings, and A's line is left alone.
+    with pytest.raises(ValueError, match=service.LINE_ELSEWHERE):
+        service.open_line(env.db, env.tenant, uid, "tab-B")
+    assert len(rung) == 1
+    # A ring for B that reached us anyway (both opened at once) is refused too.
+    script, _ = service.on_agent_line(env.db, uid, "leg-2", tab="tab-B")
+    assert "another tab" in script[0]["text"]
+    assert a.voice_leg_uuid == "leg-1" and "leg-1" not in env.hangups
+
+    # Tab A reconnecting is fine (its old leg is hung up).
+    service.on_agent_line(env.db, uid, "leg-3", tab="tab-A")
+    assert a.voice_leg_uuid == "leg-3" and "leg-1" in env.hangups
+
+    # "Use this tab" in B takes it over: A's leg is hung up, B holds the line.
+    service.open_line(env.db, env.tenant, uid, "tab-B", take=True)
+    assert "t=tab-B" in rung[-1] and "x=1" in rung[-1]
+    service.on_agent_line(env.db, uid, "leg-4", tab="tab-B", take=True)
+    assert a.voice_leg_uuid == "leg-4" and a.voice_line_tab == "tab-B" and "leg-3" in env.hangups
+
+    # B's line ends: anyone may open it again.
+    service.on_agent_line_ended(env.db, "leg-4")
+    assert a.voice_line_tab is None
+    service.open_line(env.db, env.tenant, uid, "tab-A")
+    assert "t=tab-A" in rung[-1]
+
+
+def test_line_without_tab_id_keeps_old_rule(env, monkeypatch):
+    """A page from before this change sends no tab id: the newest still takes the line."""
+    monkeypatch.setattr(service.carrier, "dial_browser", lambda *a, **k: None)
+    u, a = env.agent("Old", line=False)
+    uid = str(u.id)
+    service.on_agent_line(env.db, uid, "leg-1", tab="tab-A")
+    service.open_line(env.db, env.tenant, uid, None)            # no error
+    service.on_agent_line(env.db, uid, "leg-2")
+    assert a.voice_leg_uuid == "leg-2" and "leg-1" in env.hangups
+    assert service.line_elsewhere(a, "tab-A") is False          # no tab recorded = nobody "elsewhere"

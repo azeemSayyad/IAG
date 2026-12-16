@@ -84,7 +84,11 @@ const LINE_LABEL: Record<LineState, string> = {
   ready: "Headset line ready — waiting for calls",
   mic_blocked: "Microphone blocked — allow it in the browser to take calls",
   error: "Line problem — retrying",
+  elsewhere: "Your phone line is open in another tab or device",
 };
+
+/** Another tab holds the line: look again this often (never takes it by itself). */
+const ELSEWHERE_RETRY_MS = 10000;
 
 export default function AgentLine() {
   const admin = isAdmin();
@@ -300,6 +304,11 @@ export default function AgentLine() {
       if ((line === "off" || line === "error") && Date.now() >= retryAt.current) {
         retryAt.current = Date.now() + 5000; // back off between reconnects
         openLine(ds.simulate);
+      } else if (line === "elsewhere" && Date.now() >= retryAt.current) {
+        // Another tab / device holds the line: ask again now and then (it may have
+        // been closed) — never take it over without "Use this tab".
+        retryAt.current = Date.now() + ELSEWHERE_RETRY_MS;
+        openLine(ds.simulate);
       }
     } else if (line !== "off") {
       closeLine();
@@ -388,7 +397,7 @@ export default function AgentLine() {
   if (!wantLine && !live && !gone) return null;
 
   const dot =
-    live ? "bg-success" : line === "ready" ? "bg-success" : line === "connecting" ? "bg-pending" : "bg-danger";
+    live ? "bg-success" : line === "ready" ? "bg-success" : line === "connecting" || line === "elsewhere" ? "bg-pending" : "bg-danger";
 
   return (
     <>
@@ -437,6 +446,16 @@ export default function AgentLine() {
             {dropped || LINE_LABEL[line]}
             {ds.simulate && line === "ready" ? " (simulator)" : ""}
           </span>
+        )}
+        {!live && line === "elsewhere" && (
+          <button
+            data-testid="line-use-this-tab"
+            onClick={() => openLine(ds.simulate, true)}
+            title="Move your phone line to this tab — the other tab stops taking calls"
+            className="rounded-lg bg-accent px-2.5 py-1 text-xs font-semibold text-white hover:bg-accent-hover"
+          >
+            Use this tab
+          </button>
         )}
       </div>
 

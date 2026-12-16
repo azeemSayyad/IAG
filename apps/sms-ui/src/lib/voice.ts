@@ -17,12 +17,26 @@ import { playRemote, watchRemote } from "./remoteSound";
    In the simulator (no keys, dev only) no SDK is loaded at all; the backend
    just marks the line open. */
 
-export type LineState = "off" | "connecting" | "ready" | "mic_blocked" | "error";
+/** "elsewhere" = another tab / device of this agent holds the line (2026-12-16:
+ *  two tabs hung each other's line up every 4 s and calls had no audio). */
+export type LineState = "off" | "connecting" | "ready" | "mic_blocked" | "error" | "elsewhere";
+
+/** This page's id: the server gives the line to ONE tab. New on every page load. */
+const TAB_ID: string =
+  typeof crypto !== "undefined" && "randomUUID" in crypto
+    ? crypto.randomUUID()
+    : `t${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
+/** The server's 409 detail when another tab holds the line. */
+export const LINE_ELSEWHERE = "line_elsewhere";
+
+function lineBody(on: boolean, take = false): string {
+  return JSON.stringify(take ? { on, tab: TAB_ID, take: true } : { on, tab: TAB_ID });
+}
 
 /** The browser phone. Call ids are the SDK's own. */
 type Phone = {
-  /** Open the headset line. */
-  line(): Promise<string>;
+  /** Open the headset line (`take` = take it over from another tab). */
+  line(take?: boolean): Promise<string>;
   /** Place a manual call: `create` logs it on the server (which also
    *  rings us); resolves once our leg is up. */
   manual(create: () => Promise<{ id: string }>): Promise<string>;
@@ -31,6 +45,8 @@ type Phone = {
   hangup(id: string): Promise<void>;
   mute(id: string, muted: boolean): Promise<void>;
   dtmf(id: string, digits: string): Promise<void>;
+  /** Sign this browser out of the carrier (a tab that doesn't hold the line). */
+  close(): void;
 };
 
 type TelnyxCall = {
@@ -76,7 +92,10 @@ async function telnyxPhone(token: string): Promise<Phone> {
       callEnded(call.id);
     }
   }) as never);
-  c.on("telnyx.socket.close", (() => sessionLost()) as never);
+  let closed = false;
+  c.on("telnyx.socket.close", (() => {
+    if (!closed) sessionLost();
+  }) as never);
 
   await new Promise<void>((resolve, reject) => {
     const t = window.setTimeout(() => reject(new Error("Telnyx did not connect")), 15000);
@@ -127,7 +146,7 @@ async function telnyxPhone(token: string): Promise<Phone> {
   }
 
   return {
-    line: () => rungBy(() => api("/voice/dialer/line", { method: "POST", body: JSON.stringify({ on: true }) })),
+    line: (take) => rungBy(() => api("/voice/dialer/line", { method: "POST", body: lineBody(true, take) })),
     manual: (create) => rungBy(create),
     monitor: (start) => rungBy(start),
     async hangup(id) {
@@ -137,6 +156,14 @@ async function telnyxPhone(token: string): Promise<Phone> {
       const call = calls.get(id);
       if (muted) call?.muteAudio();
       else call?.unmuteAudio();
+    },
+    close() {
+      closed = true;
+      try {
+        c.disconnect();
+      } catch {
+        /* already gone */
+      }
     },
     async dtmf(id, digits) {
       calls.get(id)?.dtmf(digits);
@@ -198,8 +225,10 @@ async function signalwirePhone(token: string): Promise<Phone> {
 
   // The connection can blink while the SDK recovers; only a long outage drops the phone.
   let lostTimer = 0;
+  let closed = false;
   (c as unknown as { isConnected$: SwCall["status$"] }).isConnected$.subscribe(((up: unknown) => {
     window.clearTimeout(lostTimer);
+    if (closed) return;
     if (up === false) lostTimer = window.setTimeout(() => sessionLost(), 10000);
   }) as never);
 
@@ -281,7 +310,7 @@ async function signalwirePhone(token: string): Promise<Phone> {
   }
 
   return {
-    line: () => rungBy(() => api("/voice/dialer/line", { method: "POST", body: JSON.stringify({ on: true }) })),
+    line: (take) => rungBy(() => api("/voice/dialer/line", { method: "POST", body: lineBody(true, take) })),
     manual: (create) => rungBy(create),
     monitor: (start) => rungBy(start),
     async hangup(id) {
@@ -289,6 +318,12 @@ async function signalwirePhone(token: string): Promise<Phone> {
     },
     async mute(id, muted) {
       calls.get(id)?.localStream?.getAudioTracks().forEach((t) => (t.enabled = !muted));
+    },
+    close() {
+      closed = true;
+      window.clearTimeout(lostTimer);
+      if (swClient === c) swClient = null;
+      c.disconnect().catch(() => undefined);
     },
     async dtmf(id, digits) {
       await calls.get(id)?.sendDigits(digits);
@@ -375,15 +410,25 @@ async function micAllowed(): Promise<boolean> {
   }
 }
 
-/** Open the line (idempotent). `simulate` = dev simulator, no real audio. */
-export function openLine(simulate: boolean): Promise<void> {
+/** A tab that doesn't hold the line signs its browser phone out, so the
+ *  carrier can't hand it the other tab's ring (kept while it has a call of its own). */
+function releasePhone() {
+  if (!phone || manualSdkId || monitorSdkId) return;
+  const p = phone;
+  phone = null;
+  p.close();
+}
+
+/** Open the line (idempotent). `simulate` = dev simulator, no real audio.
+ *  `take` = "Use this tab": take the line over from the agent's other tab. */
+export function openLine(simulate: boolean, take = false): Promise<void> {
   if (state === "ready" || opening) return opening || Promise.resolve();
   opening = (async () => {
     set("connecting");
     try {
       if (simulate) {
         simulated = true;
-        await api("/voice/dialer/line", { method: "POST", body: JSON.stringify({ on: true }) });
+        await api("/voice/dialer/line", { method: "POST", body: lineBody(true, take) });
         set("ready");
         return;
       }
@@ -393,11 +438,17 @@ export function openLine(simulate: boolean): Promise<void> {
         return;
       }
       const p = await sdk();
-      callId = await p.line();
+      callId = await p.line(take);
       set("ready");
     } catch (e) {
       callId = null;
-      set("error", e instanceof Error ? e.message : String(e));
+      const msg = e instanceof Error ? e.message : String(e);
+      if (msg === LINE_ELSEWHERE) {
+        releasePhone();
+        set("elsewhere");
+      } else {
+        set("error", msg);
+      }
     } finally {
       opening = null;
     }
@@ -415,7 +466,7 @@ export async function closeLine(): Promise<void> {
     /* already gone */
   }
   try {
-    await api("/voice/dialer/line", { method: "POST", body: JSON.stringify({ on: false }) });
+    await api("/voice/dialer/line", { method: "POST", body: lineBody(false) });
   } catch {
     /* best effort — the backend also notices the leg ending */
   }

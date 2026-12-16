@@ -157,6 +157,9 @@ class SmsQueueAgent(Base):
     # their browser holds the line; a live customer is transferred straight onto it.
     voice_leg_uuid = Column(String(64), nullable=True)
     voice_line_at = Column(DateTime(timezone=True), nullable=True)
+    # Which browser tab (an id made per page load) holds that line — another tab of
+    # the same agent is refused unless they take it over (migration 108).
+    voice_line_tab = Column(String(40), nullable=True)
     # "Ready for calls" — the agent's own switch in Lead Manager, separate from
     # Join queue. Off = regular pool only, no line open (no carrier minutes).
     voice_ready = Column(Boolean, nullable=False, default=False, server_default="false")

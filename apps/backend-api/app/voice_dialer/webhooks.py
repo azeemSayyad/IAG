@@ -40,7 +40,7 @@ def answer(db: Session, data: dict, params: dict) -> tuple[list[dict], list[dict
 
         return monitor.on_answer(db, data, params["sv"]), []
     if params.get("leg") == "agent" and params.get("u"):
-        return service.on_agent_line(db, params["u"], leg)
+        return service.on_agent_line(db, params["u"], leg, tab=params.get("t"), take=params.get("x") == "1")
 
     # 1a) Cold calling (app/cold_dialer): its own answer rules — an agent now,
     #     else the hold message within 2 seconds.

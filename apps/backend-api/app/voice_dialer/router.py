@@ -358,16 +358,19 @@ def dialer_token(
 @router.post("/voice/dialer/line")
 async def dialer_line(
     on: bool = Body(..., embed=True),
+    tab: str | None = Body(None, embed=True),
+    take: bool = Body(False, embed=True),
     db: Session = Depends(get_db),
     tenant_id: str = Depends(get_tenant_id),
     user: User = Depends(get_current_active_user),
 ):
     """Line off (any mode); line on — ring this browser (it answers by itself
     and the line opens when our answer URL is asked); simulator: open it
-    without a real leg."""
+    without a real leg. `tab` = the asking page's id: the line belongs to one
+    tab, another is refused (409 line_elsewhere) unless `take`."""
     if on and not carrier.simulating():
         try:
-            await _run(service.open_line, db, tenant_id, str(user.id))
+            await _run(service.open_line, db, tenant_id, str(user.id), tab, take)
         except ValueError as exc:
             raise HTTPException(status_code=409, detail=str(exc))
         except Exception as exc:
@@ -375,8 +378,16 @@ async def dialer_line(
             raise HTTPException(status_code=502, detail="Could not reach the phone service")
         return await _run(service.agent_state, db, tenant_id, str(user.id))
     if on:
-        _script, events = await _run(service.on_agent_line, db, str(user.id), f"sim-line-{user.id}")
+        agent = await _run(service.qs._get_or_create_agent, db, tenant_id, str(user.id))
+        if not take and service.line_elsewhere(agent, tab):
+            raise HTTPException(status_code=409, detail=service.LINE_ELSEWHERE)
+        _script, events = await _run(service.on_agent_line, db, str(user.id), f"sim-line-{user.id}-{(tab or '')[:8]}",
+                                     tab, take)
     else:
+        agent = await _run(service.qs._get_or_create_agent, db, tenant_id, str(user.id))
+        if service.line_elsewhere(agent, tab):
+            # A tab that doesn't hold the line closing "its" line leaves the other tab's alone.
+            return await _run(service.agent_state, db, tenant_id, str(user.id))
         events = await _run(service.drop_line, db, tenant_id, str(user.id))
     await _flush(events)
     return await _run(service.agent_state, db, tenant_id, str(user.id))

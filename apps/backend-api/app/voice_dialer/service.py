@@ -1824,8 +1824,27 @@ def on_optout(db: Session, att: VoiceCallAttempt, digits: str | None) -> list[di
 
 # ---- Agent headset line ---------------------------------------------------------
 
-def on_agent_line(db: Session, user_id: str, leg_uuid: str) -> tuple[list[dict], list[dict]]:
-    """The agent's browser opened its line. Returns (script, events)."""
+LINE_ELSEWHERE = "line_elsewhere"  # 409 detail: the line is open in another tab / device
+
+
+def _clean_tab(tab) -> str | None:
+    t = str(tab or "").strip()[:40]
+    return t or None
+
+
+def line_elsewhere(agent: SmsQueueAgent, tab) -> bool:
+    """The agent's line is held by a DIFFERENT tab of theirs. No tab id (an old
+    page) = the old rule: the newest tab takes the line."""
+    tab = _clean_tab(tab)
+    return bool(agent.voice_leg_uuid and tab and agent.voice_line_tab and agent.voice_line_tab != tab)
+
+
+def on_agent_line(db: Session, user_id: str, leg_uuid: str, tab=None, take: bool = False) -> tuple[list[dict], list[dict]]:
+    """The agent's browser opened its line. Returns (script, events).
+
+    ONE tab holds the line (2026-12-16: two tabs of one agent hung each other's
+    line up every 4 s and calls had no audio). A ring that reaches us for another
+    tab while the line is live is refused, unless the agent pressed "Use this tab"."""
     from app.models.user import User
 
     u = db.query(User).filter(User.id == user_id).first()
@@ -1841,12 +1860,15 @@ def on_agent_line(db: Session, user_id: str, leg_uuid: str) -> tuple[list[dict],
     if manual.live_call(db, user_id) is not None or monitor_live(db, user_id):
         # Busy on a call they dialed by hand (or listening in); the line reopens when it ends.
         return [{"action": "talk", "text": "You are on a call."}], []
+    if not take and agent.voice_leg_uuid != leg_uuid and line_elsewhere(agent, tab):
+        return [{"action": "talk", "text": "Your line is open in another tab."}], []
     old = agent.voice_leg_uuid
     agent.voice_leg_uuid = leg_uuid
     agent.voice_line_at = _now()
+    agent.voice_line_tab = _clean_tab(tab)
     db.commit()
     if old and old != leg_uuid:
-        carrier.hangup(old)  # a second tab took over the line
+        carrier.hangup(old)  # the same tab reconnecting, or "Use this tab" took it over
     script = agent_room_script(user_id)
     events = [_evt("user", user_id, "voice:line", {"line": True})]
     events += tick(db, tenant_id)
@@ -1859,6 +1881,7 @@ def on_agent_line_ended(db: Session, leg_uuid: str) -> list[dict]:
         return []
     agent.voice_leg_uuid = None
     agent.voice_line_at = None
+    agent.voice_line_tab = None
     events = [_evt("user", agent.user_id, "voice:line", {"line": False})]
     # The agent's room closed (endOnExit) — a bridged customer is gone with it.
     live = (
@@ -1999,10 +2022,11 @@ def drop_line(db: Session, tenant_id, user_id: str) -> list[dict]:
     return on_agent_line_ended(db, leg)
 
 
-def open_line(db: Session, tenant_id, user_id: str) -> None:
+def open_line(db: Session, tenant_id, user_id: str, tab=None, take: bool = False) -> None:
     """Ring the agent's browser for their headset line. The browser answers by itself;
-    on_agent_line runs when our answer URL is asked (?leg=agent&u=).
-    Raises ValueError when the agent may not hold a line right now."""
+    on_agent_line runs when our answer URL is asked (?leg=agent&u=&t=<tab>).
+    Raises ValueError when the agent may not hold a line right now —
+    LINE_ELSEWHERE while another tab of theirs holds it (unless `take`)."""
     agent = qs._get_or_create_agent(db, tenant_id, user_id)
     if not agent.voice_ready:
         raise ValueError("Ready for calls is off")
@@ -2012,7 +2036,10 @@ def open_line(db: Session, tenant_id, user_id: str) -> None:
         raise ValueError("You are on a call")
     if monitor_live(db, user_id):
         raise ValueError("You are listening in on a call")
-    carrier.dial_browser(user_id, answer_url=_url("answer", leg="agent", u=user_id), event_url=_url("event"))
+    if not take and line_elsewhere(agent, tab):
+        raise ValueError(LINE_ELSEWHERE)
+    carrier.dial_browser(user_id, answer_url=_url("answer", leg="agent", u=user_id, t=_clean_tab(tab),
+                                                  x="1" if take else None), event_url=_url("event"))
 
 
 def hangup_customer(db: Session, tenant_id, user_id: str) -> dict:
