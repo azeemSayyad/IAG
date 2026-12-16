@@ -150,6 +150,9 @@ class DealSubmitRequest(BaseModel):
     agent_id: Optional[UUID] = None
     lead_id: Optional[UUID] = None
     customer_name: Optional[str] = None
+    # Kept apart for the DMI forms (customer_name stays the joined name).
+    customer_first_name: Optional[str] = Field(default=None, max_length=120)
+    customer_last_name: Optional[str] = Field(default=None, max_length=120)
     customer_phone: Optional[str] = None
     customer_dob: Optional[str] = None
     customer_email: Optional[str] = None
@@ -186,6 +189,19 @@ class DealSubmitRequest(BaseModel):
     # One id shared by every person logged in the same Log Sale submission. Pay
     # rules count commissions per application; omitted = this person alone.
     application_id: Optional[UUID] = None
+    # Marketplace (FFM) application ID — required on Add Deal (2026-12-16).
+    ffm_id: str = Field(max_length=40)
+    # Plan start date (1st of a month). Omitted = the auto date from today's log
+    # date; a different one is checked against the edit rules (effective_date.py).
+    effective_date: Optional[str] = None
+
+    @field_validator("ffm_id")
+    @classmethod
+    def valid_ffm_id(cls, value: str) -> str:
+        value = (value or "").strip()
+        if not value:
+            raise ValueError("FFM ID is required")
+        return value
 
     @field_validator("state")
     @classmethod
@@ -230,6 +246,8 @@ class DealResponse(BaseModel):
     status: str
     approval_decision: Optional[str]
     approval_reason: Optional[str]
+    effective_date: Optional[date] = None
+    effective_date_source: Optional[str] = None
     submitted_at: datetime
     created_at: datetime
 

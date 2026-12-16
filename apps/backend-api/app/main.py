@@ -30,6 +30,7 @@ from app.calls.routers.calls import router as calls_router
 from app.coaching.routers.coaching import router as coaching_router
 from app.workflows.routers.workflows import router as workflows_router
 from app.compliance.router import router as compliance_router
+from app.compliance.dmi_router import router as compliance_dmi_router
 from app.expenses.router import router as expenses_router
 from app.contacts.router import router as contacts_router
 from app.announcements.router import router as announcements_router
@@ -137,6 +138,7 @@ app.include_router(calls_router, prefix="/api/v1")
 app.include_router(coaching_router, prefix="/api/v1")
 app.include_router(workflows_router, prefix="/api/v1")
 app.include_router(compliance_router, prefix="/api/v1")
+app.include_router(compliance_dmi_router, prefix="/api/v1")
 app.include_router(expenses_router, prefix="/api/v1")
 app.include_router(contacts_router, prefix="/api/v1")
 app.include_router(announcements_router, prefix="/api/v1")

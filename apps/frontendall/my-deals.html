@@ -726,7 +726,12 @@ html[data-mode="dark"] #recPlayer{background:#1C2029;border-color:rgba(255,255,2
       return '<div class="mrow"><span class="mk">'+esc(r[0])+'</span><span class="mv">'+esc(String(r[1]))+'</span></div>';
     }).join('')
     + '<div class="mrow"><span class="mk">Recording</span><span class="mv">'
-      + (d.recording_id ? recCell(d) : '<span class="muted">No recording</span>') + '</span></div>';
+      + (d.recording_id ? recCell(d) : '<span class="muted">No recording</span>') + '</span></div>'
+    + '<div id="mEff" style="margin-top:14px"></div>'
+    + '<div id="mDmi" style="margin-top:18px"></div>';
+    if(window.DMI) window.DMI.mount($('#mDmi'), { dealId: d.id });
+    if(window.EffDate) window.EffDate.mount($('#mEff'), { dealId: d.id, onChange: function(v, r){
+      d.effective_date = v; if(r) d.effective_date_source = r.effective_date_source; } });
     $('#modal').classList.add('open');
   }
   function closeModal(){ $('#modal').classList.remove('open'); }
@@ -942,5 +947,7 @@ html[data-mode="dark"] #recPlayer{background:#1C2029;border-color:rgba(255,255,2
 </script>
 <script>(function(){var b=document.getElementById("menuToggle"),s=document.getElementById("sidebar"),o=document.getElementById("sbOverlay");if(!b||!s)return;function open(){s.classList.add("open");if(o)o.classList.add("open");}function close(){s.classList.remove("open");if(o)o.classList.remove("open");}b.addEventListener("click",function(e){e.stopPropagation();s.classList.contains("open")?close():open();});if(o)o.addEventListener("click",close);document.addEventListener("keydown",function(e){if(e.key==="Escape")close();});})();</script>
 <script src="rec-player.js?v=1"></script>
+<script src="effective-date.js?v=1"></script>
+<script src="dmi.js?v=3"></script>
 </body>
 </html>

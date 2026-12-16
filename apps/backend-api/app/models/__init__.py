@@ -15,6 +15,9 @@ from app.models.compliance import (
     ComplianceEvent,
     Deal,
     DealApprovalLog,
+    DealEffectiveDateChange,
+    DealDmiForm,
+    UserSignature,
 )
 from app.models.contact import Contact
 from app.models.site_login import SiteLogin
@@ -79,6 +82,9 @@ __all__ = [
     "ComplianceEvent",
     "Deal",
     "DealApprovalLog",
+    "DealEffectiveDateChange",
+    "DealDmiForm",
+    "UserSignature",
     "ExpenseCategory",
     "ExpenseItem",
     "ExpenseEntry",

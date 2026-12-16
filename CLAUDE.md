@@ -247,6 +247,27 @@ written once a minute by Celery beat `agent-worktime-sample` (`agents_admin/work
 AWAY = signed in; a 3-min gap starts a new stretch) — no history before it was deployed. "Sales" there = households;
 the header's Total Deals counts coverages. Daily Snapshot = last 7 days. Tests: `tests/unit/test_sales_activity.py`.
 
+## Deal FFM ID + effective date (2026-12-16, migrations 104-105)
+
+Add Deal requires **FFM ID** (`deals.ffm_id`, one per household). **Effective date** (`app/compliance/effective_date.py`,
+widget `apps/frontendall/effective-date.js` on Add Deal / My Deals / All Deals): auto from the Eastern log date
+(Nov 1-Dec 15 -> Jan 1 next yr, Dec 16-31 -> Feb 1 next yr, Jan 1-15 -> Feb 1, else 1st of next month); Edit = 1st of the
+3 months after the log month (admins any 1st), moves the whole household, logged in `deal_effective_date_changes`;
+`effective_date_source` auto | backfilled | edited. Deal payloads carry `coverage_year`.
+Tests: `tests/unit/test_deal_effective_date.py`.
+
+## DMI forms — `app/compliance/dmi.py` + `dmi_router.py`, widget `apps/frontendall/dmi.js` (2026-12-16, migration 106)
+
+Owner's "DMI Auto-Fill" spec: Income Verification / Loss of Coverage / Medicare & Medicaid buttons on Add Deal (after Log Sale —
+the sheet no longer jumps to Lead Manager; a "Done" button does), My Deals and All Deals. Blank templates `dmi_templates/*.pdf`
+(spec pages 3-5): values drawn on with reportlab and merged (flat). FFM ID = case number = member ID; coverage year = effective
+date; name / NPN / signature = the agent the deal is LOGGED UNDER. Signature = typed name in a script font (3 styles), transparent
+PNG in `user_signatures`, asked on the agent's first DMI, changeable in Settings → Profile. Pop-up answers saved on the deal
+(`dmi_income`, `dmi_ssn_last4`, missing `customer_dob`); only SSN last 4 ever printed; missing fields = list, never a
+half-filled PDF. Download = GET `…/dmi/<form>.pdf?token=` (Content-Disposition attachment); `deal_dmi_forms` records
+which / who / when, the PDF is not stored. AOR pop-up (separate spec) NOT built: the card unlocks on Log Sale.
+Tests: `tests/unit/test_dmi_forms.py`.
+
 ## Sale alerts for admins (2026-12-14)
 
 A logged sale (`/compliance/deals/submit`) → `notifications.service.notify_sale_admins`: one `type="sale"`

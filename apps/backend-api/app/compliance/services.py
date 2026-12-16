@@ -464,6 +464,10 @@ async def submit_deal_with_approval(
     consent_form_ids: Optional[list] = None,
     deal_source: Optional[str] = None,
     application_id: Optional[UUID] = None,
+    ffm_id: Optional[str] = None,
+    effective_date: Optional[date] = None,
+    customer_first_name: Optional[str] = None,
+    customer_last_name: Optional[str] = None,
 ) -> tuple[Deal, DealApprovalLog]:
     from decimal import Decimal
     products_json = None
@@ -521,11 +525,20 @@ async def submit_deal_with_approval(
     _primary_rec = recording_id or (_rec_ids[0] if _rec_ids else None)
     # Consent forms are attached to every deal in the household submission.
     _consent_ids = [str(c) for c in (consent_form_ids or []) if c]
+    # Effective date: the auto date from today's (Eastern) log date unless the
+    # agent picked another 1st on the form (already checked by the router) -> 'edited'.
+    from app.compliance import effective_date as eff
+    _auto_eff = eff.auto_date(eff.sold_on(None))
+    _eff = effective_date or _auto_eff
     deal = Deal(
+        effective_date=_eff,
+        effective_date_source=(eff.EDITED if _eff != _auto_eff else eff.AUTO),
         tenant_id=tenant_id,
         agent_id=agent_id,
         lead_id=lead_id,
         customer_name=customer_name,
+        customer_first_name=(customer_first_name or "").strip() or None,
+        customer_last_name=(customer_last_name or "").strip() or None,
         customer_phone=customer_phone,
         customer_dob=customer_dob,
         customer_email=customer_email,
@@ -548,6 +561,7 @@ async def submit_deal_with_approval(
         vision_count=max(0, vision_count or 0),
         ancillary_count=ancillary_count,
         application_id=application_id,
+        ffm_id=(ffm_id or "").strip() or None,
         products=products_json,
         recording_id=_primary_rec,
         recording_ids=([str(r) for r in _rec_ids] or None),
@@ -558,6 +572,10 @@ async def submit_deal_with_approval(
     )
     db.add(deal)
     db.flush()
+    if _eff != _auto_eff:   # an edit on the form is logged like any other
+        from app.models.compliance import DealEffectiveDateChange
+        db.add(DealEffectiveDateChange(tenant_id=tenant_id, deal_id=deal.id, old_date=_auto_eff,
+                                       new_date=_eff, changed_by=user_id))
 
     log = DealApprovalLog(
         tenant_id=tenant_id,

@@ -676,6 +676,15 @@ async def submit_deal(
     if not db.query(Agent).filter(Agent.tenant_id == tenant_id, Agent.id == agent_id).first():
         raise HTTPException(status_code=422, detail="That agent profile does not exist in this tenant")
     _ensure_agent_scope(db, current_user, agent_id)
+    from app.compliance import effective_date as eff
+    try:
+        picked = eff.parse(request.effective_date)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=f"Effective date: {exc}")
+    if picked:
+        why = eff.check(picked, eff.sold_on(None), current_user.role)
+        if why:
+            raise HTTPException(status_code=422, detail=why)
     deal, approval_log = await services.submit_deal_with_approval(
         db=db,
         tenant_id=tenant_id,
@@ -707,6 +716,10 @@ async def submit_deal(
         consent_form_ids=request.consent_form_ids,
         deal_source=request.deal_source,
         application_id=request.application_id,
+        ffm_id=request.ffm_id,
+        effective_date=picked,
+        customer_first_name=request.customer_first_name,
+        customer_last_name=request.customer_last_name,
     )
 
     # The recordings of every call with this phone number attach themselves.
@@ -1060,13 +1073,22 @@ def update_deal(
     deal = db.query(Deal).filter(Deal.tenant_id == tenant_id, Deal.id == deal_id).first()
     if not deal:
         raise HTTPException(status_code=404, detail="Deal not found")
-    old_phone = deal.customer_phone
+    old_phone, old_name = deal.customer_phone, deal.customer_name
     for f in ("customer_name", "customer_phone", "customer_dob", "customer_email",
               "customer_address", "customer_city", "customer_zip", "customer_gender",
               "plan_type"):
         if f in body:
             v = body[f]
             setattr(deal, f, str(v).strip() if v not in (None, "") else None)
+    if deal.customer_name != old_name:   # DMI forms then split the corrected name
+        deal.customer_first_name = deal.customer_last_name = None
+    if "ffm_id" in body:
+        # Required once set; a deal logged before the field existed may stay blank.
+        v = str(body.get("ffm_id") or "").strip()
+        if v:
+            deal.ffm_id = v[:40]
+        elif deal.ffm_id:
+            raise HTTPException(status_code=422, detail="FFM ID is required")
     if body.get("state"):
         deal.state = services.state_key(str(body["state"]))
     if "carrier" in body:
@@ -1094,9 +1116,86 @@ def update_deal(
         "customer_address": deal.customer_address, "customer_city": deal.customer_city,
         "customer_zip": deal.customer_zip, "customer_gender": deal.customer_gender,
         "state": deal.state, "carrier": deal.carrier, "plan_type": deal.plan_type,
+        "ffm_id": deal.ffm_id,
         "premium": float(deal.premium) if deal.premium is not None else None,
         "status": deal.status,
     }
+
+
+# ── Effective date (app/compliance/effective_date.py) ─────────────────────────
+
+def _eff_fields(d: Deal) -> dict:
+    from app.compliance import effective_date as eff
+    return eff.fields(d)
+
+
+def _eff_deal(db: Session, tenant_id: str, current_user: User, deal_id: UUID) -> Deal:
+    deal = db.query(Deal).filter(Deal.tenant_id == tenant_id, Deal.id == deal_id).first()
+    if not deal:
+        raise HTTPException(status_code=404, detail="Deal not found")
+    _ensure_agent_scope(db, current_user, deal.agent_id)   # an agent: own deals only
+    return deal
+
+
+def _eff_view(db: Session, deal: Deal, current_user: User) -> dict:
+    from app.compliance import effective_date as eff
+    sold = eff.sold_on(deal.created_at)
+    return {"deal_id": str(deal.id), **eff.fields(deal),
+            **eff.options(sold, current_user.role, deal.effective_date),
+            "household": len(eff.household(db, deal)),
+            "history": eff.history(db, deal.id)}
+
+
+@router.get("/deals/effective-date/options")
+def effective_date_options(current_user: User = Depends(get_current_active_user)):
+    """Add Deal: the auto date for a sale logged today + what may be picked."""
+    from app.compliance import effective_date as eff
+    return eff.options(eff.sold_on(None), current_user.role)
+
+
+@router.get("/deals/{deal_id}/effective-date")
+def get_effective_date(
+    deal_id: UUID,
+    db: Session = Depends(get_db),
+    tenant_id: str = Depends(get_tenant_id),
+    current_user: User = Depends(get_current_active_user),
+):
+    return _eff_view(db, _eff_deal(db, tenant_id, current_user, deal_id), current_user)
+
+
+@router.patch("/deals/{deal_id}/effective-date")
+def set_effective_date(
+    deal_id: UUID,
+    body: dict = Body(...),
+    db: Session = Depends(get_db),
+    tenant_id: str = Depends(get_tenant_id),
+    current_user: User = Depends(get_current_active_user),
+):
+    """Edit button: agents pick the 1st of one of the 3 months after the log month,
+    admins any 1st. Moves the whole household (one plan start) and logs each change."""
+    from app.compliance import effective_date as eff
+    deal = _eff_deal(db, tenant_id, current_user, deal_id)
+    try:
+        new = eff.parse(body.get("effective_date"))
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+    if not new:
+        raise HTTPException(status_code=422, detail="The effective date can't be blank.")
+    why = eff.check(new, eff.sold_on(deal.created_at), current_user.role)
+    if why:
+        raise HTTPException(status_code=422, detail=why)
+    deals = eff.household(db, deal)
+    for d in deals:
+        _ensure_agent_scope(db, current_user, d.agent_id)
+    old = deal.effective_date
+    if eff.change(db, deals, new, current_user.id):
+        log_audit_event(tenant_id=tenant_id, action="deal_effective_date_changed", resource_type="deal",
+                        resource_id=str(deal.id), user_id=str(current_user.id),
+                        details={"old": old.isoformat() if old else None, "new": new.isoformat(),
+                                 "deals": [str(d.id) for d in deals]}, db=db)
+    db.commit()
+    db.refresh(deal)
+    return _eff_view(db, deal, current_user)
 
 
 # ── Trash (All Deals -> admin delete) ────────────────────────────────────────
@@ -1296,6 +1395,7 @@ def my_deals_today(
         "premium": float(d.premium) if d.premium is not None else None,
         "deal_source": d.deal_source or "carrier",
         "earned_cents": earned.get(d.id),      # None until the deal is approved
+        **_eff_fields(d),
         "aca_count": d.aca_count or 0,
         "dental_count": d.dental_count or 0,
         "vision_count": d.vision_count or 0,
@@ -1437,6 +1537,8 @@ def all_deals_today(
         "premium": float(d.premium) if d.premium is not None else None,
         "products": d.products or [],
         "application_id": str(d.application_id) if d.application_id else None,
+        "ffm_id": d.ffm_id,
+        **_eff_fields(d),
         "aca_count": d.aca_count or 0,
         "dental_count": d.dental_count or 0,
         "vision_count": d.vision_count or 0,
@@ -1495,6 +1597,15 @@ def deals_leaderboard(
 
     start, end, from_label, to_label = _eastern_range(from_, to)
 
+    # Only AGENT accounts are ranked (owner, 2026-12-16): admins, head managers,
+    # legacy roles and dev are left off, and so are the test accounts in
+    # LEADERBOARD_HIDDEN_EMAILS. The hero totals below count the same people.
+    from app.core.config import settings
+    hidden = [e.strip().lower() for e in (settings.LEADERBOARD_HIDDEN_EMAILS or "").split(",") if e.strip()]
+    ranked = (db.query(Agent.id).join(User, Agent.user_id == User.id)
+              .filter(Agent.tenant_id == tenant_id, User.role == "agent",
+                      ~func.lower(User.email).in_(hidden)))
+
     # Per-agent numbers are ALL deal-ROW counts (one row = one deal), one query:
     # total = COUNT(*), each coverage = COUNT(*) of rows carrying it. One unit across
     # the whole leaderboard, so every coverage column is <= total and the per-agent
@@ -1518,6 +1629,7 @@ def deals_leaderboard(
             Deal.created_at >= start,
             Deal.created_at < end,
             func.lower(Deal.status).in_(APPROVED_STATUSES),
+            Deal.agent_id.in_(ranked),
         )
         .group_by(Deal.agent_id)
         .all()
@@ -1530,7 +1642,7 @@ def deals_leaderboard(
     for aid, fn, ln in (
         db.query(Agent.id, User.first_name, User.last_name)
         .join(User, Agent.user_id == User.id)
-        .filter(Agent.tenant_id == tenant_id, Agent.status == "active")
+        .filter(Agent.tenant_id == tenant_id, Agent.status == "active", Agent.id.in_(ranked))
         .all()
     ):
         name_map[aid] = (f"{fn or ''} {ln or ''}".strip() or "Unknown agent")
@@ -1580,6 +1692,7 @@ def deals_leaderboard(
             Deal.created_at >= start,
             Deal.created_at < end,
             func.lower(Deal.status).in_(APPROVED_STATUSES),
+            Deal.agent_id.in_(ranked),
         )
         .first()
     )

@@ -15,6 +15,8 @@
 <link rel="stylesheet" href="wizard.css"/>
   <script src="services/api.js?v=13"></script>
   <script src="services/error-boundary.js?v=31"></script>
+  <script src="effective-date.js?v=1"></script>
+  <script src="dmi.js?v=3"></script>
 <style>
   .ch-prog{display:flex;gap:14px}
   /* Required-field marker — every field except Apt / Unit # and Social */
@@ -119,6 +121,11 @@
         <label class="field-label" for="sNpn">Agent NPN <span class="req" title="Required">*</span></label>
         <input class="ctl" id="sNpn" type="text" inputmode="numeric" maxlength="10" autocomplete="off" placeholder="12345678"/>
       </div>
+      <div class="field">
+        <label class="field-label" for="sFfm">FFM ID <span class="req" title="Required">*</span></label>
+        <input class="ctl" id="sFfm" type="text" maxlength="40" autocomplete="off" placeholder="Marketplace application ID"/>
+      </div>
+      <div class="field" style="grid-column:1/-1"><div id="effDate"></div></div>
     </form>
   </div>
 
@@ -145,7 +152,11 @@
   <div class="wiz-card res-card" id="resultBox" style="display:none">
     <div class="wiz-eyebrow">Result</div>
     <div id="resultRows"></div>
+    <button id="btnDone" type="button" style="display:none;margin-top:12px;height:42px;padding:0 18px;border-radius:10px;border:none;background:#16A34A;color:#fff;font:700 .9rem inherit;cursor:pointer">Done — back to Lead Manager →</button>
   </div>
+
+  <!-- DMI forms (dmi.js): greyed out until the sale is logged, then fills PDFs from the saved deal. -->
+  <div id="dmiCard" style="margin:24px 0 40px"></div>
 </div>
 
 <div class="wiz-foot">
@@ -691,6 +702,8 @@
     else if(API_STATES.indexOf(state) === -1) err(stateEl, '"'+state+'" is not a US state — use the 2-letter code, e.g. FL.');
     const npnEl = $('#sNpn');
     if(!(npnEl.value||'').trim()) err(npnEl, 'Agent NPN is required (set it in Settings → Licenses & Appointments).');
+    const ffmEl = $('#sFfm'); const ffmId = (ffmEl.value||'').trim();
+    if(!ffmId) err(ffmEl, 'FFM ID is required.');
     const cards = $$('.person-card', wrap);
     const people = cards.map(collectPerson);
     // Everything is required EXCEPT Apt / Unit # and Social (SSN).
@@ -743,7 +756,9 @@
     const rows=[];
     for(let i=0;i<people.length;i++){
       const p=people[i];
-      const body={ agent_id:agentId, application_id:applicationId, customer_name:[p.first,p.last].filter(Boolean).join(' '),
+      const body={ agent_id:agentId, application_id:applicationId, ffm_id:ffmId,
+        customer_first_name:p.first, customer_last_name:p.last,
+        effective_date:(EFF && EFF.edited()) ? EFF.value() : null, customer_name:[p.first,p.last].filter(Boolean).join(' '),
         customer_phone:p.phone||'', customer_dob:p.dob||null,
         customer_address:[p.address, p.apartment].filter(Boolean).join(', ')||null, customer_city:p.city||null,
         customer_zip:p.zip||null, customer_gender:p.gender||null,
@@ -753,7 +768,7 @@
         consent_form_ids:CONSENT_IDS.map(function(c){return c.id;}) };
       try{
         const r = await window.__ebAPI.post('/compliance/deals/submit', body);
-        rows.push({ name: body.customer_name||('Person '+(i+1)), ok: r.decision==='APPROVED', reason: r.reason||'', n: p.products.length, eap: p.eap });
+        rows.push({ id: r.deal && r.deal.id, name: body.customer_name||('Person '+(i+1)), ok: r.decision==='APPROVED', reason: r.reason||'', n: p.products.length, eap: p.eap });
       }catch(err){
         // The request itself failed — nothing was saved. That is NOT a compliance
         // "Blocked" decision, so label it differently and keep the reason readable.
@@ -774,9 +789,15 @@
     // so they get the next lead pop immediately. Brief pause lets them glance at
     // the approval result first. If any person was NOT saved, stay on the form so
     // the agent can read why, fix it and submit again.
+    // DMI spec (2026-12-16): the sheet stays open after Log Sale so the DMI card
+    // below can be used; "Done" sends the agent back to the queue (auto-joined).
     if(rows.length && !rows.some(r=>r.failed)){
       if(window.__ebWrapEnd) window.__ebWrapEnd();   // done wrapping -> clear the Wrapping KPI
-      setTimeout(function(){ window.location.href = '/sms/#/queue?autoJoin=1'; }, 1500);
+      const saved = rows.find(r=>r.id);
+      if(saved && DMI_CARD) DMI_CARD.setDeal(saved.id);
+      btn.disabled = true;                            // logged — no second submit
+      const done = $('#btnDone'); done.style.display = '';
+      done.onclick = function(){ window.location.href = '/sms/#/queue?autoJoin=1'; };
     }
   });
 
@@ -889,6 +910,10 @@
     clearTimeout(acTimer); acTimer=setTimeout(()=>acSearch(el), 300);
   });
 
+  // Effective date: auto from today's date, Edit = 1st of the next 3 months (effective-date.js)
+  const EFF = window.EffDate ? window.EffDate.mount($('#effDate')) : null;
+  // DMI forms card: locked until Log Sale saves the deal (then setDeal()).
+  const DMI_CARD = window.DMI ? window.DMI.mount($('#dmiCard'), { locked: true }) : null;
   // seed one person to start
   addPerson();
   // lock the Agent NPN to the signed-in agent's own NPN

@@ -127,6 +127,21 @@ class Deal(Base):
     # Groups the person-deals logged in ONE Log Sale submission. Pay rules count
     # commissions per application (NULL on older rows = its own application).
     application_id = Column(UUID(as_uuid=True), nullable=True, index=True)
+    # Marketplace (FFM) application ID typed on Add Deal (required there since
+    # 2026-12-16, migration 104); the same on every person of one submission.
+    ffm_id = Column(String(40), nullable=True)
+    # When the plan starts (app/compliance/effective_date.py, migration 105). Filled
+    # from the Eastern log date; source = 'auto' | 'backfilled' | 'edited'. The DMI
+    # forms read Coverage Year from it.
+    effective_date = Column(Date, nullable=True)
+    effective_date_source = Column(String(12), nullable=True)
+    # DMI forms (app/compliance/dmi.py, migration 106): names kept apart (older
+    # deals split customer_name), and what the agent typed in the DMI pop-ups so
+    # they're never asked twice. Only the LAST 4 of an SSN is kept here.
+    customer_first_name = Column(String(120), nullable=True)
+    customer_last_name = Column(String(120), nullable=True)
+    dmi_income = Column(Integer, nullable=True)          # whole dollars, annual household
+    dmi_ssn_last4 = Column(String(4), nullable=True)
     # Trash (All Deals -> admin delete). Set = the sale is in Trash: it is hidden
     # from EVERY Deal query by core/database.py, so it stops counting toward
     # commissions and the weekly tier until an admin restores it. Never hard-deleted.
@@ -166,6 +181,44 @@ class Deal(Base):
         Index("idx_deals_agent_created", "tenant_id", "agent_id", "created_at"),
         Index("idx_deals_approval", "tenant_id", "approval_decision"),
     )
+
+
+class DealEffectiveDateChange(Base):
+    """One edit of a deal's effective date: old, new, who, when (migration 105)."""
+    __tablename__ = "deal_effective_date_changes"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    tenant_id = Column(UUID(as_uuid=True), ForeignKey("tenants.id"), nullable=False)
+    deal_id = Column(UUID(as_uuid=True), ForeignKey("deals.id"), nullable=False, index=True)
+    old_date = Column(Date, nullable=True)
+    new_date = Column(Date, nullable=False)
+    changed_by = Column(UUID(as_uuid=True), ForeignKey("users.id"), nullable=True)
+    changed_at = Column(DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc))
+
+
+class DealDmiForm(Base):
+    """A DMI form made for a deal: which, by whom, when. The PDF itself is never stored."""
+    __tablename__ = "deal_dmi_forms"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    tenant_id = Column(UUID(as_uuid=True), ForeignKey("tenants.id"), nullable=False)
+    deal_id = Column(UUID(as_uuid=True), ForeignKey("deals.id"), nullable=False, index=True)
+    kind = Column(String(30), nullable=False)
+    created_by = Column(UUID(as_uuid=True), ForeignKey("users.id"), nullable=True)
+    created_at = Column(DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc))
+
+
+class UserSignature(Base):
+    """A user's cursive signature for DMI forms: their typed name drawn in a
+    script font, saved as a transparent PNG (one per user, changeable)."""
+    __tablename__ = "user_signatures"
+
+    user_id = Column(UUID(as_uuid=True), ForeignKey("users.id"), primary_key=True)
+    typed_name = Column(String(120), nullable=False)
+    style = Column(String(40), nullable=True)
+    png = Column(LargeBinary, nullable=False)
+    updated_at = Column(DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc),
+                        onupdate=lambda: datetime.now(timezone.utc))
 
 
 class DealApprovalLog(Base):

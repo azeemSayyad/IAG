@@ -171,6 +171,9 @@ class Settings(BaseSettings):
     # Our own test phones (Stan / Azeem, 2026-12-10): never treated as "already sold"
     # (app/compliance/sold.py), so they can be texted and dialed again after a test sale.
     SOLD_CHECK_EXEMPT_NUMBERS: str = "+15613984653,+15613038366"
+    # Leaderboard = agent-role accounts only (owner, 2026-12-16); these agent-role
+    # TEST accounts are left off too (comma-separated emails).
+    LEADERBOARD_HIDDEN_EMAILS: str = "john@gmail.com"
     # Call behaviour
     DB_POOL_DEBUG: bool = False         # local diagnosis: log DB connections held > 3 s
     VOICE_WEBHOOK_TOKEN: str = ""       # ?k= token on our webhook URLs (fallback check)

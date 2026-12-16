@@ -964,6 +964,7 @@ html[data-mode="dark"] #recPlayer{background:#1C2029;border-color:rgba(255,255,2
       +   '<div class="dv-stat"><span>Policies</span><b>'+(d.total||0)+'</b><small>'+esc(products(d)||'None')+'</small></div>'
       + '</div>'
       + '<div class="dv-sec"><div class="dv-h">Customer</div><div class="dv-grid">'
+      +   dvField('FFM ID', d.ffm_id, 'mono')
       +   dvField('Full name', d.customer_name)
       +   dvField('Phone', d.customer_phone)
       +   dvField('Date of birth', d.customer_dob)
@@ -989,6 +990,8 @@ html[data-mode="dark"] #recPlayer{background:#1C2029;border-color:rgba(255,255,2
               + (extra.length?'<div class="dv-prod-x">'+extra.map(esc).join('<br>')+'</div>':'')+'</div>';
           }).join('')+'</div>' : '<div class="dv-empty">No products on this deal.</div>')
       + '</div>'
+      + '<div class="dv-sec"><div class="dv-h">Effective date</div><div id="dvEff"></div></div>'
+      + '<div class="dv-sec"><div id="dvDmi" style="margin-top:8px"></div></div>'
       + (hh.length ? '<div class="dv-sec"><div class="dv-h">Also on this application ('+hh.length+')</div><div class="dv-list">'
           + hh.map(function(x){
               return '<div class="dv-li link" data-open="'+esc(x.id)+'"><div><b>'+esc(x.customer_name||'—')+'</b>'
@@ -1015,6 +1018,11 @@ html[data-mode="dark"] #recPlayer{background:#1C2029;border-color:rgba(255,255,2
       + '</div>';
     $('#mBody').innerHTML = html;
     $('#mBody').scrollTop = 0;
+    // An edit moves the whole household (one plan start date) — update every row.
+    if(window.DMI) window.DMI.mount($('#dvDmi'), { dealId: d.id });
+    if(window.EffDate) window.EffDate.mount($('#dvEff'), { dealId: d.id, onChange: function(v, r){
+      [d].concat(householdOf(d)).forEach(function(x){ x.effective_date = v; x.coverage_year = r && r.coverage_year;
+        if(r) x.effective_date_source = r.effective_date_source; }); } });
     $('#modal').classList.add('open');
   }
   function closeModal(){ $('#modal').classList.remove('open'); }
@@ -1033,6 +1041,7 @@ html[data-mode="dark"] #recPlayer{background:#1C2029;border-color:rgba(255,255,2
     var mc = document.querySelector('.modal-card'); if(mc){ mc.classList.remove('view'); mc.classList.add('wide'); }
     $('#mBody').innerHTML =
         '<div class="edit-grid">'
+      +   efield('FFM ID','ffm_id',d.ffm_id)
       +   efield('Customer name','customer_name',d.customer_name)
       +   efield('Phone','customer_phone',d.customer_phone)
       +   efield('Date of birth','customer_dob',d.customer_dob)
@@ -1332,6 +1341,10 @@ html[data-mode="dark"] #recPlayer{background:#1C2029;border-color:rgba(255,255,2
     ['Consent forms', function(d){ return (d.consent_forms||[]).map(function(c){ return c.filename||c.id; }).join('; '); }],
     ['Submitted (ET)', function(d){ return d.submitted_at ? fmtLong(d.submitted_at) : ''; }],
     ['Last updated (ET)', function(d){ return d.updated_at ? fmtLong(d.updated_at) : ''; }],
+    ['FFM ID', function(d){ return d.ffm_id; }],
+    ['Effective date', function(d){ return d.effective_date; }],
+    ['Coverage year', function(d){ return d.coverage_year; }],
+    ['Effective date set by', function(d){ return d.effective_date_source; }],
     ['Application ID', function(d){ return d.application_id; }],
     ['Deal ID', function(d){ return d.id; }]
   ];
@@ -1370,5 +1383,7 @@ html[data-mode="dark"] #recPlayer{background:#1C2029;border-color:rgba(255,255,2
 </script>
 <script>(function(){var b=document.getElementById("menuToggle"),s=document.getElementById("sidebar"),o=document.getElementById("sbOverlay");if(!b||!s)return;function open(){s.classList.add("open");if(o)o.classList.add("open");}function close(){s.classList.remove("open");if(o)o.classList.remove("open");}b.addEventListener("click",function(e){e.stopPropagation();s.classList.contains("open")?close():open();});if(o)o.addEventListener("click",close);document.addEventListener("keydown",function(e){if(e.key==="Escape")close();});})();</script>
 <script src="rec-player.js?v=1"></script>
+<script src="effective-date.js?v=1"></script>
+<script src="dmi.js?v=3"></script>
 </body>
 </html>

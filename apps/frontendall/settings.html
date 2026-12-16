@@ -681,6 +681,21 @@ html[data-mode="dark"] .um-tag.mut{background:rgba(255,255,255,.08);color:#C9CFD
 </style>
   <script src="services/api.js?v=13"></script>
   <script src="services/error-boundary.js?v=31"></script>
+  <script src="dmi.js?v=3"></script>
+  <script>
+  (function(){
+    function show(r){
+      var box=document.getElementById('sigPreview'), b=document.getElementById('sigEdit');
+      if(!box||!b) return;
+      if(r && r.saved){ box.innerHTML='<img alt="Your signature" style="max-height:48px;max-width:260px" src="'+r.png+'"/>'; b.textContent='Change signature'; }
+    }
+    function load(){ if(window.__ebAPI) window.__ebAPI.get('/compliance/me/signature?_='+Date.now()).then(show).catch(function(){}); }
+    document.addEventListener('click', function(e){
+      if(e.target && e.target.id==='sigEdit' && window.DMI) window.DMI.editSignature().then(function(r){ if(r) show(r); });
+    });
+    if(document.readyState==='loading') document.addEventListener('DOMContentLoaded', load); else load();
+  })();
+  </script>
 </head>
 <body>
 
@@ -892,6 +907,15 @@ html[data-mode="dark"] .um-tag.mut{background:rgba(255,255,255,.08);color:#C9CFD
           <div class="panel-foot">
             <button class="btn ghost" type="button">Cancel</button>
             <button class="btn primary" type="button" data-save>Save changes</button>
+          </div>
+
+          <!-- DMI signature (dmi.js): set on the first DMI form, changeable here. -->
+          <div class="field field-full" id="sigBlock" style="margin-top:22px">
+            <label class="field-label">Signature for DMI forms</label>
+            <div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap">
+              <div id="sigPreview" style="min-width:200px;min-height:48px;border-bottom:1.5px solid #94A3B8;display:flex;align-items:flex-end;color:#64748B;font-size:.85rem">Not saved yet — you'll be asked on your first DMI form.</div>
+              <button class="btn" type="button" id="sigEdit">Set signature</button>
+            </div>
           </div>
         </div>
 
