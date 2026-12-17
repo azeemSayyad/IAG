@@ -485,6 +485,12 @@ def normalize(data: dict) -> dict:
     if data.get("RecordingUrl"):
         out["recording_url"] = data["RecordingUrl"]
         out["recording_uuid"] = data.get("RecordingSid")
+        # completed | absent (no audio) | failed — "absent"/"failed" still carry a
+        # URL, but no file ever exists behind it (SignalWire answers 403 forever).
+        for src, key in (("RecordingStatus", "recording_status"), ("RecordingDuration", "recording_duration"),
+                         ("ErrorCode", "recording_error")):
+            if data.get(src) not in (None, ""):
+                out[key] = str(data[src])
     return out
 
 

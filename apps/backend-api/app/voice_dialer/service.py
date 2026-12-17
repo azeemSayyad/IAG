@@ -2171,6 +2171,25 @@ def save_recording(db: Session, *, tenant_id, user_id, phone: str, when: datetim
     return rec
 
 
+def recording_missing(payload: dict) -> str | None:
+    """Why a recording callback has no file behind it, or None if it should
+    have one. Logs every callback's status/duration (seen 2026-12-16: ~5% of
+    short SignalWire calls sent a link that 403'd forever)."""
+    status = str(payload.get("recording_status") or "").lower()
+    dur = str(payload.get("recording_duration") or "")
+    logger.info("voice: recording callback status=%s duration=%s error=%s sid=%s",
+                status or "-", dur or "-", payload.get("recording_error") or "-",
+                payload.get("recording_uuid") or "-")
+    if status in ("absent", "failed"):
+        why = f"no recording: carrier says {status}"
+        if payload.get("recording_error"):
+            why += f" (error {payload['recording_error']})"
+        return why
+    if dur in ("0", "0.0"):
+        return "no recording: carrier says 0 seconds of audio"
+    return None
+
+
 def store_recording(db: Session, att: VoiceCallAttempt, payload: dict) -> dict:
     """The carrier finished recording a connected call. Its copy isn't permanent,
     so the audio is copied to our storage right away
@@ -2181,6 +2200,11 @@ def store_recording(db: Session, att: VoiceCallAttempt, payload: dict) -> dict:
         return {"ok": False}
     if att.recording_id:
         return {"ok": True, "duplicate": True}  # the carrier retried the webhook
+    missing = recording_missing(payload)
+    if missing:
+        att.error = missing[:500]
+        db.commit()
+        return {"ok": False, "error": missing}
     try:
         rec = save_recording(db, tenant_id=att.tenant_id, user_id=att.agent_user_id,
                              phone=att.phone_number, when=att.connected_at, url=url)

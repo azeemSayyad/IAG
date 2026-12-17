@@ -44,3 +44,21 @@ def test_recording_only_when_finished():
                                      "params": {"state": state, "url": "https://r/1.mp3"}})
     assert "recording_url" not in rec("recording")
     assert rec("finished")["recording_url"] == "https://r/1.mp3"
+
+
+def test_recording_callback_without_a_file_is_not_downloaded():
+    """SignalWire sends RecordingUrl even when RecordingStatus is absent/failed;
+    no file ever exists there (403 forever), so we must not try to fetch it."""
+    from app.voice_dialer import service, signalwire
+
+    absent = signalwire.normalize({"RecordingUrl": "https://files.signalwire.com/x.wav", "RecordingSid": "r1",
+                                   "RecordingStatus": "absent", "RecordingDuration": "0"})
+    assert absent["recording_url"] and absent["recording_status"] == "absent"
+    assert service.recording_missing(absent) == "no recording: carrier says absent"
+    zero = signalwire.normalize({"RecordingUrl": "https://files.signalwire.com/y.wav",
+                                 "RecordingStatus": "completed", "RecordingDuration": "0"})
+    assert "0 seconds" in service.recording_missing(zero)
+    ok = signalwire.normalize({"RecordingUrl": "https://files.signalwire.com/z.wav",
+                               "RecordingStatus": "completed", "RecordingDuration": "14"})
+    assert service.recording_missing(ok) is None
+    assert service.recording_missing({"recording_url": "sim://recording/1"}) is None  # simulator / older callbacks

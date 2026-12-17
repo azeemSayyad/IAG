@@ -385,13 +385,18 @@ def _finish(db: Session, call: ManualCall, status: str, *, duration: int | None 
 
 
 def store_recording(db: Session, call: ManualCall, payload: dict) -> dict:
-    from app.voice_dialer.service import save_recording
+    from app.voice_dialer.service import recording_missing, save_recording
 
     url = payload.get("recording_url")
     if not url:
         return {"ok": False}
     if call.recording_id:
         return {"ok": True, "duplicate": True}
+    missing = recording_missing(payload)
+    if missing:
+        call.error = missing[:500]
+        db.commit()
+        return {"ok": False, "error": missing}
     try:
         rec = save_recording(db, tenant_id=call.tenant_id, user_id=call.user_id,
                              phone=call.phone_number, when=call.answered_at or call.created_at, url=url)
