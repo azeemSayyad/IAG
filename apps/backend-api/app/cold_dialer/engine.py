@@ -12,7 +12,8 @@ its own work, so YES-replies always get agents first — rule 16):
      who answered but never reached an agent, then new sets: one per lead per
      day (rule 4), in an hour of their day not tried before (rule 19), only
      9 am - 8 pm their time (rule 17).
-  5. Dial — same caller ID for the whole set; machine detection on (rule 2).
+  5. Dial — same caller ID for the whole set; machine detection on (rule 2) as a hint
+     for the agent only, every pickup goes straight through (Stan, 2026-12-18).
 
 Number protection (spam-flag research, 2026-11-24): every caller ID has a daily cap
 (warm-up: a new number starts at 20), rested numbers are skipped (NumberBook); a
@@ -771,6 +772,7 @@ def _place_call(db: Session, att: VoiceCallAttempt, lead: ColdLead, s: ColdDiale
             event_url=_url("event", a=att.id),
             ring_seconds=int(s.ring_seconds or 25),
             detect=True,                      # rule 2: always listen for voicemail
+            hint_only=True,                   # ...but only as a hint for the agent (2026-12-18)
         )
         db.commit()
         return True

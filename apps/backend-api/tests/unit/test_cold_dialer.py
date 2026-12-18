@@ -307,16 +307,15 @@ def test_rule20_last_hour_tried_goes_to_recycle(env):
     assert lists.restart_recycled(env.db, env.tenant) == 1
 
 
-def test_rule2_voicemail_hangs_up_and_redials(env):
+def test_rule2_voicemail_verdict_is_only_a_hint(env):
+    # Stan, 2026-12-18: the detector hung up on real people — it never hangs up now.
     env.agent("Amy")
     env.settings.lines_per_agent = 1.0
     env.upload(1)
     env.engine.tick(env.db, env.tenant)
     att = _cold_atts(env)[0]
     _ev(env, att, "machine")
-    assert att.status == "MACHINE" and att.call_uuid in env.hangups
-    lead = _lead(env, att)
-    assert lead.status == "READY" and lead.set_dials == 0 and lead.days_tried == 1   # tried again later
+    assert att.status != "MACHINE" and att.call_uuid not in env.hangups and att.amd == "machine"
 
 
 def test_rule5_answer_goes_straight_to_a_free_agent(env):
@@ -1429,12 +1428,15 @@ def test_voicemail_verdict_after_card_shows_never_cuts_the_call(env):
     assert _lead(env, att).status == "REACHED"        # the agent decides (marks Voicemail if it was one)
 
 
-def test_voicemail_verdict_while_card_hidden_still_drops(env):
+def test_voicemail_verdict_right_after_pickup_stays_with_the_agent(env):
+    from app.voice_dialer import service as vs
+
     att = _answered(env)
     env.clock["now"] += timedelta(seconds=1)
     _ev(env, att, "machine")
-    assert att.status == "MACHINE" and att.call_uuid in env.hangups
-    assert _lead(env, att).status == "READY"
+    assert att.status == "CONNECTED" and att.call_uuid not in env.hangups and att.amd == "machine"
+    assert vs.attempt_dict(att)["amd"] == "machine"           # the dock's "Likely voicemail" hint
+    assert _lead(env, att).status == "REACHED"
 
 
 def test_voicemail_verdict_on_hold_keeps_them_waiting(env):
@@ -1546,64 +1548,46 @@ def _picked_up(env, free=True):
     return att, script
 
 
-def test_pickup_waits_in_silence_for_the_detector(env):
+def test_pickup_goes_straight_to_the_agent_card_at_once(env):
+    # Stan, 2026-12-18: no silent wait for the detector — the agent hears the "hello".
+    from app.voice_dialer import service as vs
+
     att, script = _picked_up(env)
-    assert [s["action"] for s in script] == ["pause", "redirect"] and script[0]["length"] == 2
-    assert "w=1" in script[1]["url"]
-    assert att.status not in ("CONNECTED", "HOLDING") and att.amd == "waiting" and env.transfers == []
-
-
-def test_voicemail_in_the_wait_never_reaches_an_agent(env):
-    att, _ = _picked_up(env)
-    env.clock["now"] += timedelta(seconds=1)
-    _ev(env, att, "machine")
-    assert att.status == "MACHINE" and att.call_uuid in env.hangups and att.agent_user_id is None
-    assert env.transfers == [] and _lead(env, att).status == "READY"
-    script, _ = env.calls.on_answer(env.db, att, att.call_uuid, waited=True)   # the late redirect
-    assert script == [{"action": "talk", "text": "Goodbye."}]
-
-
-def test_a_person_is_put_through_at_once_and_the_card_shows(env):
-    from app.voice_dialer import service as vs
-
-    att, _ = _picked_up(env)
-    _ev(env, att, "human")
-    assert att.status == "CONNECTED" and att.call_uuid in env.transfers   # moved to the agent by transfer
+    assert att.status == "CONNECTED" and att.agent_user_id is not None
+    assert not any(st["action"] == "pause" for st in script)
     assert vs.card_wait(att, env.clock["now"]) == 0
-    script, _ = env.calls.on_answer(env.db, att, att.call_uuid, waited=True)  # the timer, too late
-    assert att.status == "CONNECTED" and script and script[0]["action"] != "pause"
 
 
-def test_no_verdict_in_2s_puts_them_through_card_hidden_till_4s(env):
-    from app.voice_dialer import service as vs
-
+def test_quiet_line_stays_with_the_agent(env):
     att, _ = _picked_up(env)
-    env.clock["now"] += timedelta(seconds=2)
-    env.calls.on_answer(env.db, att, att.call_uuid, waited=True)
-    assert att.status == "CONNECTED" and att.amd is None
-    assert 1.9 <= vs.card_wait(att, env.clock["now"]) <= 2.0       # until 4 s after pickup
-    env.clock["now"] += timedelta(seconds=1.5)                       # 3.5 s: still dropped
-    _ev(env, att, "machine")
-    assert att.status == "MACHINE" and att.call_uuid in env.hangups
+    _ev(env, att, "unknown")
+    assert att.status == "CONNECTED" and att.amd == "unknown" and att.call_uuid not in env.hangups
 
 
-def test_voicemail_after_4s_stays_with_the_agent(env):
+def test_person_verdict_after_pickup_changes_nothing(env):
     att, _ = _picked_up(env)
-    env.clock["now"] += timedelta(seconds=2)
-    env.calls.on_answer(env.db, att, att.call_uuid, waited=True)
-    env.clock["now"] += timedelta(seconds=2.5)                       # 4.5 s after pickup
-    _ev(env, att, "machine")
-    assert att.status == "CONNECTED" and att.call_uuid not in env.hangups
+    before = list(env.transfers)
+    _ev(env, att, "human")
+    assert att.status == "CONNECTED" and att.amd == "human" and env.transfers == before
 
 
-def test_voicemail_on_hold_inside_4s_is_hung_up(env):
+def test_voicemail_verdict_on_hold_right_away_keeps_them_waiting(env):
     att, _ = _picked_up(env, free=False)
-    env.clock["now"] += timedelta(seconds=2)
-    env.calls.on_answer(env.db, att, att.call_uuid, waited=True)
     assert att.status == "HOLDING"
-    env.clock["now"] += timedelta(seconds=1)
     _ev(env, att, "machine")
-    assert att.status == "MACHINE" and att.call_uuid in env.hangups
+    assert att.status == "HOLDING" and att.call_uuid not in env.hangups
+
+
+def test_call_left_in_the_old_wait_by_a_deploy_is_put_through(env):
+    env.agent("Amy")
+    env.settings.lines_per_agent = 1.0
+    env.upload(1)
+    env.engine.tick(env.db, env.tenant)
+    att = _cold_atts(env)[0]
+    att.status, att.amd = "ANSWERED", "waiting"     # in the old gate's silent wait at deploy time
+    env.db.commit()
+    _ev(env, att, "unknown")                          # its verdict lands: put through, not dropped
+    assert att.status == "CONNECTED" and att.amd == "unknown"
 
 
 def test_pause_becomes_texml():
@@ -1746,57 +1730,16 @@ def test_why_idle_names_the_yes_reply_holding_the_agent(env, monkeypatch):
     assert "YES replies" in (live["why_idle"] or "")
 
 
-# ---- the human gate (Stan's voicemail PDF, 2026-12-10) -----------------------------------
+# ---- the Auto Dialer's human gate never holds a Power Dialer call (Stan, 2026-12-18) ------
 
-@pytest.fixture
-def gated(env, monkeypatch):
+def test_auto_dialer_gate_setting_does_not_gate_the_power_dialer(env, monkeypatch):
     from app.core.config import settings
 
     monkeypatch.setattr(settings, "VOICE_HUMAN_GATE", True)
-    return env
-
-
-def test_gate_pickup_waits_up_to_5s_in_silence(gated):
-    att, script = _picked_up(gated)
-    assert [s["action"] for s in script] == ["pause", "redirect"] and script[0]["length"] == 5
-    assert att.amd == "waiting" and att.agent_user_id is None and gated.transfers == []
-
-
-def test_gate_no_verdict_in_5s_is_dropped_never_given_to_an_agent(gated):
-    att, _ = _picked_up(gated)
-    gated.clock["now"] += timedelta(seconds=2)
-    script, _ = gated.calls.on_answer(gated.db, att, att.call_uuid, waited=True)   # early redirect
-    assert script[0]["action"] == "pause" and att.status not in ("CONNECTED", "HOLDING")
-    gated.clock["now"] += timedelta(seconds=3)
-    script, _ = gated.calls.on_answer(gated.db, att, att.call_uuid, waited=True)
-    assert script == [] and att.status == "MACHINE" and att.agent_user_id is None
-    assert att.call_uuid in gated.hangups and att.error == "no person confirmed"
-    assert _lead(gated, att).status == "READY"            # dialed again later, like a voicemail
-
-
-def test_gate_unknown_verdict_is_dropped(gated):
-    att, _ = _picked_up(gated)
-    _ev(gated, att, "unknown")
-    assert att.status == "MACHINE" and att.agent_user_id is None and gated.transfers == []
-
-
-def test_gate_person_is_put_through_at_once_card_showing(gated):
-    from app.voice_dialer import service as vs
-
-    att, _ = _picked_up(gated)
-    gated.clock["now"] += timedelta(seconds=1)
-    _ev(gated, att, "human")
-    assert att.status == "CONNECTED" and att.call_uuid in gated.transfers
-    assert vs.card_wait(att, gated.clock["now"]) == 0
-    gated.clock["now"] += timedelta(seconds=5)
-    script, _ = gated.calls.on_answer(gated.db, att, att.call_uuid, waited=True)   # the timer, too late
-    assert att.status == "CONNECTED" and script and script[0]["action"] != "pause"
-
-
-def test_gate_nobody_free_a_person_still_waits_on_hold(gated):
-    att, _ = _picked_up(gated, free=False)
-    _ev(gated, att, "human")
-    assert att.status == "HOLDING"
+    att, script = _picked_up(env)
+    assert att.status == "CONNECTED" and not any(st["action"] == "pause" for st in script)
+    _ev(env, att, "unknown")
+    assert att.status == "CONNECTED" and att.call_uuid not in env.hangups
 
 
 def test_answered_by_unknown_is_not_a_person():

@@ -134,7 +134,7 @@ pages, `prefs-extras.js` / `services/error-boundary.js` (injected links), and
   (see below).
 - **Calling:** only a live person is connected to a free agent who is "Ready for
   calls"; voicemail is dropped and retried. 8 am–8 pm client time, ≤3 tries / 24 h.
-- **Card waits 3 s** (Stan, 2026-11-30; Auto + Power Dialer, our dials only): `service.card_wait` /
+- **Card waits 3 s** (Stan, 2026-11-30; Auto Dialer only since 2026-12-18 — Power Dialer card shows at once): `service.card_wait` /
   `CARD_DELAY_SECONDS` — the screen pop (`AgentLine.tsx`) and Lead Manager's lead (`/sms/queue/current`
   returns `card_in`) stay hidden for the first 3 s after the bridge; a voicemail dropped in that time
   never shows (next dial goes on as usual). Machine detection must be on: Power Dialer always, the
@@ -249,7 +249,7 @@ tick, every 10 min, production only — a local run never touches the live numbe
   cxml` = the form fields `normalize` reads). Browser SDK: ONE session only (`persistSession:false`,
   `skipRegister`, failed sign-in = disconnect) — a leftover session stole the line's media (stuck "connecting").
 - **Human gate** (Stan's voicemail PDF, 2026-12-10; `settings.VOICE_HUMAN_GATE`, default on): NO call reaches an
-  agent until the detector says "person" — both dialers, detection forced on. Pickup = silent `<Pause>` + redirect
+  agent until the detector says "person" — AUTO DIALER ONLY since 2026-12-18 (Power Dialer: see "Pickup" there). Pickup = silent `<Pause>` + redirect
   (Auto: `service.gate_answer`; Power: `cold_dialer/calls.on_answer`); "human" = put through by transfer, card at
   once; "machine" / "unknown" (AnsweredBy unknown = silence/noise) / no verdict in `schedule.HUMAN_GATE_SECONDS` (5)
   = dropped as voicemail (`error` "no person confirmed"), retried like one. SignalWire AMD tuning `signalwire.AMD_TUNING`
@@ -475,15 +475,14 @@ Manager on the Dialer when an admin put them on Power Dialer (or Both). Rules li
   held callers go only to them (`_claim_agent(allowed=)`, `engine.allowed_agents`). The agent must
   still be on Power Dialer or Both. `medicare_ok` (upload checkbox: permission to contact) keeps
   Medicare rows.
-- **Pickup waits up to 2 s for the voicemail detector** (Stan approved Azeem's plan 2026-12-06,
-  migration 088 `voice_call_attempts.amd` waiting|human|machine; production: verdict avg 3.2 s,
-  28% by 2 s / 59% by 3 s / 76% by 4 s): answer URL replies `<Pause>` + `<Redirect …&w=1>`
-  (`calls.on_answer`); "machine" in the wait = hung up, never reaches an agent; "human" = put
-  through at once by transfer (`_put_through`, row-locked against the timer); 2 s up = put through
-  anyway. Until `schedule.VOICEMAIL_DROP_SECONDS` (4) after pickup a "machine" still hangs up
-  (agent or hold); the card stays hidden till then unless the detector said human
-  (`service.card_wait`). Later the agent decides: one-tap **Voicemail** on the call dock
-  (`AgentLine.tsx`, = disposition VOICEMAIL). The Auto Dialer is unchanged (3 s from connect).
+- **Pickup = straight to the agent, detector is a hint only** (Stan, 2026-12-18 — the gate hung up on real people:
+  Dec 11-17 only 7% of answers judged "person", 71% "machine" mostly 1-2 s after pickup, 22% "unknown"; real
+  conversations per answered call fell 5.8% -> 2.4%). `calls.on_answer` puts every pickup through at once (free agent
+  or hold), card at once (`card_wait` = 0); the detector (async, `signalwire.HINT_AMD_TUNING`, `create_call(hint_only=True)`)
+  only sets `voice_call_attempts.amd` -> `attempt_dict.amd` -> call dock "Likely voicemail" (orange Voicemail button) /
+  "Quiet line · say hello" (`AgentLine.tsx`). It NEVER hangs up, on hold either (`AMD_ON_HOLD`: hanging up by itself
+  while held = voicemail). Agent taps **Voicemail** = disposition VOICEMAIL -> call ended, back into the plan
+  (`requeue_voicemail`), next call. Not affected by `VOICE_HUMAN_GATE`.
 - **One history per phone number** (Stan, 2026-12-06, migration 089): upload looks up the newest
   earlier cold lead with the number (any list, removed too: `lists._history` / `carry_over`) — never
   dialed = new; talked to an agent within `schedule.TALKED_DAYS` (30) = skipped (`skipped.talked`);

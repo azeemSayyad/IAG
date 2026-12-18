@@ -198,9 +198,9 @@ def sip_uri(user_id) -> str:
 # ---- Calls -------------------------------------------------------------------------
 
 def create_call(*, to: str, from_: str, answer_url: str, event_url: str, ring_seconds: int,
-                detect: bool | None = None) -> str:
+                detect: bool | None = None, hint_only: bool = False) -> str:
     """Place a TeXML call: Telnyx fetches answer_url when it is answered.
-    Returns the CallSid."""
+    Returns the CallSid. hint_only: SignalWire's detector tuning (no effect here)."""
     if simulating():
         return "sim-" + uuid.uuid4().hex
     body: dict = {

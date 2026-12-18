@@ -58,6 +58,17 @@ AMD_TUNING = {
     "MachineDetectionSpeechEndThreshold": "900",
     "MachineDetectionSilenceTimeout": "3000",
 }
+# Power Dialer (Stan, 2026-12-18): every pickup goes to an agent at once and the
+# verdict is only a hint on the call dock, so nobody waits on it — SignalWire's
+# slower, more careful defaults (the fast tuning above called real people
+# "machine" within 1-2 s: "Hello, who's calling?" is 3 words).
+HINT_MACHINE_WORDS = 6
+HINT_AMD_TUNING = {
+    "MachineDetectionTimeout": "10",
+    "MachineDetectionSpeechThreshold": "2400",
+    "MachineDetectionSpeechEndThreshold": "1200",
+    "MachineDetectionSilenceTimeout": "5000",
+}
 SUBSCRIBER_DOMAIN = "agents.iagplans.com"   # subscriber "email" = a stable reference, never mailed
 
 
@@ -313,9 +324,10 @@ def browser_address(user_id) -> str:
 # ---- Calls ---------------------------------------------------------------------------------
 
 def create_call(*, to: str, from_: str, answer_url: str, event_url: str, ring_seconds: int,
-                detect: bool | None = None) -> str:
+                detect: bool | None = None, hint_only: bool = False) -> str:
     """Place a phone call (Compatibility API): SignalWire fetches answer_url on
-    pickup. Returns the CallSid."""
+    pickup. Returns the CallSid. hint_only: the detector's verdict is only shown
+    to the agent (Power Dialer), so use the careful tuning."""
     if simulating():
         return "sim-" + uuid.uuid4().hex
     form: dict = {
@@ -324,12 +336,14 @@ def create_call(*, to: str, from_: str, answer_url: str, event_url: str, ring_se
         "StatusCallbackEvent": ["initiated", "ringing", "answered", "completed"],   # repeated field
         "Timeout": str(max(5, min(int(ring_seconds), 120))),
     }
+    tuning = HINT_AMD_TUNING if hint_only else AMD_TUNING
     if settings.VOICE_MACHINE_DETECTION if detect is None else detect:
         # In the background: the answer URL runs on pickup and the verdict
         # (AnsweredBy human / machine_*) arrives as an event.
         form.update({"MachineDetection": "Enable", "AsyncAmd": "true",
                      "AsyncAmdStatusCallback": event_url, "AsyncAmdStatusCallbackMethod": "POST",
-                     "MachineWordsThreshold": str(MACHINE_WORDS), **AMD_TUNING})
+                     "MachineWordsThreshold": str(HINT_MACHINE_WORDS if hint_only else MACHINE_WORDS),
+                     **tuning})
     try:
         data = _request("POST", _laml("/Calls"), form=form)
     except SignalWireError as exc:
@@ -337,7 +351,7 @@ def create_call(*, to: str, from_: str, answer_url: str, event_url: str, ring_se
             raise
         # A tuning field refused: never lose the call over it — dial with the basics.
         logger.warning("signalwire: AMD tuning refused (%s) — dialing without it", exc)
-        for k in AMD_TUNING:
+        for k in tuning:
             form.pop(k, None)
         data = _request("POST", _laml("/Calls"), form=form)
     sid = data.get("sid")

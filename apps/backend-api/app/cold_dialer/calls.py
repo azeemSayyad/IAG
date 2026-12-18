@@ -7,8 +7,9 @@
                          away (rule 9: other ringing lines are hung up)
     queue already full -> short sorry + opt-out, we call them back (counted as
                          abandoned — the race rule 9 exists to prevent)
-  voicemail verdict  -> hang up, next dial of the set (rule 2/3); if it had been
-                         put through to an agent already, the agent is freed
+  voicemail verdict  -> only a hint on the agent's call dock (Stan, 2026-12-18);
+                         nothing is hung up — the agent taps Voicemail, which
+                         ends the call and puts them back in their plan
   no answer          -> next dial of the set, or tomorrow after the last
   busy / rejected    -> today's attempt ends: tomorrow, another hour
   hung up while waiting   -> abandoned, called back first
@@ -34,7 +35,6 @@ from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.cold_dialer import engine, schedule
-from app.core.config import settings
 from app.models.cold_dialer import ColdLead, ColdList
 from app.models.sms import SmsLead, SmsQueueAgent, VoiceCallAttempt
 from app.sms_queue.services import queue_service as qs
@@ -201,48 +201,21 @@ def want_callback(cold: ColdLead | None, att: VoiceCallAttempt, when: datetime,
 # ---- answered -------------------------------------------------------------------------
 
 def on_answer(db: Session, att: VoiceCallAttempt, leg: str, waited: bool = False) -> tuple[list[dict], list[dict]]:
-    """Our answer URL: a pickup. The first time, the call waits up to
-    schedule.ANSWER_WAIT_SECONDS in silence for the voicemail detector (Stan,
-    2026-12-06): "voicemail" hangs up (on_event), "person" puts them through at
-    once (on_event), and this URL is asked again when the wait is over
-    (waited=True) -> put through whatever the detector has said."""
-    from app.voice_dialer import service
-
+    """Our answer URL: a pickup goes straight to a free agent (else the hold
+    queue), with no silent wait (Stan, 2026-12-18: the voicemail gate hung up
+    on real people and held the rest in silence). The voicemail detector keeps
+    listening and only shows the agent a hint (on_event); the agent ends a
+    voicemail with the one-tap Voicemail button. `waited` = the old gate's
+    redirect, for a call that was in its wait during a deploy."""
     att.call_uuid = att.call_uuid or leg
-    gate = settings.VOICE_HUMAN_GATE
-    if att.status in engine.IN_FLIGHT and att.amd != "human" and (gate or not waited):
-        now = _now()
-        att.answered_at = att.answered_at or now
-        wait = schedule.HUMAN_GATE_SECONDS if gate else schedule.ANSWER_WAIT_SECONDS
-        left = wait - (now - att.answered_at).total_seconds()
-        if left > 0.3:
-            att.amd = att.amd or "waiting"
-            db.commit()
-            return [{"action": "pause", "length": max(1, round(left))},
-                    {"action": "redirect", "url": service._url("answer", leg="cold", a=att.id, w=1)}], []
-        if gate:
-            return _not_confirmed(db, att)
     return _put_through(db, att, reply=True)
-
-
-def _not_confirmed(db: Session, att: VoiceCallAttempt) -> tuple[list[dict], list[dict]]:
-    """The gate's time is up and the detector never said "person" (silence,
-    noise, no verdict): dropped as voicemail, never given to an agent. Locked,
-    so a "person" verdict landing right now wins instead."""
-    db.flush()
-    db.refresh(att, with_for_update=True)
-    if att.amd == "human" or att.status not in engine.IN_FLIGHT:
-        return _put_through(db, att, reply=True)
-    att.amd = "unknown"
-    att.error = "no person confirmed"
-    return [], _voicemail(db, att)
 
 
 def _put_through(db: Session, att: VoiceCallAttempt, reply: bool) -> tuple[list[dict], list[dict]]:
     """Give an answered call to a free agent, else the hold queue (rules 5-8).
     reply=True: inside the call's answer webhook (the script is the reply);
     False: on a detector event (the call is moved with a transfer). The row is
-    locked, so the 2 s timer and a "person" verdict can't both put it through."""
+    locked, so the answer URL and a detector event can't both put it through."""
     from app.voice_dialer import inbound, service
 
     db.flush()                                  # keep what the caller just set (amd, call_uuid)
@@ -267,9 +240,9 @@ def _put_through(db: Session, att: VoiceCallAttempt, reply: bool) -> tuple[list[
     now = _now()
     tenant_id = str(att.tenant_id)
     att.answered_at = att.answered_at or now
-    att.human_at = att.human_at or now          # until detection says voicemail
+    att.human_at = att.human_at or now          # a pickup counts as a person until the agent says voicemail
     if att.amd == "waiting":
-        att.amd = None                          # put through on the 2 s timer, no verdict yet
+        att.amd = None
     lead = _sms_lead(db, att, cold)
     db.flush()
 
@@ -315,14 +288,6 @@ def _put_through(db: Session, att: VoiceCallAttempt, reply: bool) -> tuple[list[
     db.commit()
     events = enforce_queue_limit(db, tenant_id, waiting + 1)   # rules 9-10, right now
     return send(hold_script(att, first=True)), events + [_changed(tenant_id, "waiting")]
-
-
-def in_drop_window(att: VoiceCallAttempt, now: datetime) -> bool:
-    """A "voicemail" verdict still hangs up a call already put through (to an agent
-    or the hold queue) until VOICEMAIL_DROP_SECONDS after pickup; the agent's card
-    stays hidden till then (service.card_wait). Later the agent decides."""
-    start = att.answered_at or att.connected_at
-    return start is None or (now - start).total_seconds() < schedule.VOICEMAIL_DROP_SECONDS
 
 
 def on_connected(db: Session, att: VoiceCallAttempt) -> None:
@@ -387,24 +352,22 @@ def on_event(db: Session, att: VoiceCallAttempt, payload: dict) -> list[dict]:
     if status == "started":
         db.commit()
         return []
-    if status == "unknown":
-        # The detector couldn't tell (silence / noise). Gate on: only a confirmed
-        # person reaches an agent, so it's dropped like a voicemail.
-        if settings.VOICE_HUMAN_GATE:
-            if att.status in engine.IN_FLIGHT:
-                att.amd = "unknown"
-                att.error = "no person confirmed"
-                return _voicemail(db, att)
-            db.commit()
-            return []
-        status = "human"
-    if status == "human":
+    if status in ("human", "machine", "unknown"):
+        # The voicemail detector's verdict is only a hint for the agent (Stan,
+        # 2026-12-18): it called many real people "voicemail" and hung up on
+        # them. Nothing is hung up here; the agent hears the call and taps
+        # Voicemail if it is one. "unknown" = silence / noise (often a person
+        # waiting for us to speak).
         db.flush()
-        db.refresh(att, with_for_update=True)   # vs the gate's timer (_not_confirmed)
-        waiting = att.amd == "waiting"
-        att.amd = "human"
+        db.refresh(att, with_for_update=True)
+        waiting = att.amd == "waiting"           # a call still in the old gate's wait (deploy)
+        att.amd = status
+        if status == "machine" and att.status in ("HOLDING", "BRIDGING"):
+            # Kept on hold for an agent; if it hangs up by itself while waiting
+            # it counts as a voicemail, not an abandoned person to call back first.
+            att.error = AMD_ON_HOLD
         if waiting and att.status in engine.IN_FLIGHT:
-            return _put_through(db, att, reply=False)[1]   # a person: no need to wait the full 2 s
+            return _put_through(db, att, reply=False)[1]
         db.commit()
         return []
     if status == "ringing":
@@ -418,10 +381,6 @@ def on_event(db: Session, att: VoiceCallAttempt, payload: dict) -> list[dict]:
             att.answered_at = att.answered_at or now
         db.commit()
         return []
-    if status == "machine":
-        att.amd = "machine"
-        return _voicemail(db, att)
-
     final = service.END_STATUS.get(status)
     if final is None:
         db.commit()
@@ -467,69 +426,6 @@ def on_event(db: Session, att: VoiceCallAttempt, payload: dict) -> list[dict]:
         return events
     db.commit()
     return []
-
-
-def _voicemail(db: Session, att: VoiceCallAttempt) -> list[dict]:
-    """Rule 2 — voicemail: hang up at once and move on."""
-    from app.voice_dialer import service
-
-    now = _now()
-    tenant_id = str(att.tenant_id)
-    events: list[dict] = []
-    freed = False
-    if att.status == "CONNECTED":
-        if not in_drop_window(att, now):
-            # The agent is already talking to them (card showing). Detection often
-            # calls a person a machine — never cut it; the agent marks Voicemail.
-            db.commit()
-            return []
-        events += _free_agent(db, att)         # put through on pickup, card still hidden
-        freed = True
-    elif att.status in ("HOLDING", "BRIDGING") and not in_drop_window(att, now):
-        # Maybe a person on hold, maybe a machine: keep them waiting for an agent.
-        # Noted, so if it hangs up while waiting it counts as voicemail, not as an
-        # abandoned person to call back first.
-        att.error = AMD_ON_HOLD
-        db.commit()
-        return []
-    elif att.status not in engine.IN_FLIGHT + ("HOLDING", "BRIDGING"):
-        db.commit()
-        return []  # a long call: the agent decides (they can mark Voicemail)
-    att.status = "MACHINE"
-    att.human_at = None
-    att.cold_waited = None
-    att.answered_at = att.answered_at or now
-    att.ended_at = now
-    events += after_miss(db, att, "MACHINE")
-    db.commit()
-    if freed and att.agent_user_id:
-        service._return_agent_line(db, att)   # agent out first, so they stop hearing the greeting
-    carrier.hangup(att.call_uuid)
-    return events + [_changed(tenant_id, "voicemail")]
-
-
-def _free_agent(db: Session, att: VoiceCallAttempt) -> list[dict]:
-    agent_id = att.agent_user_id
-    lead = db.query(SmsLead).filter(SmsLead.id == att.sms_lead_id).first() if att.sms_lead_id else None
-    if lead is not None and lead.status == "IN_PROGRESS":
-        lead.status = "COLD"
-        lead.assigned_agent_id = None
-        lead.accepted_at = None
-    cold = _cold(db, att)
-    if cold is not None and cold.status == "REACHED":
-        cold.status = "DIALING"     # after_miss carries on with the set
-        cold.reached_at = None
-    if not agent_id:
-        return []
-    agent = qs._get_or_create_agent(db, str(att.tenant_id), str(agent_id))
-    if lead is not None and str(agent.current_lead_id) == str(lead.id):
-        agent.current_lead_id = None
-    if agent.status == "ON_CALL":
-        agent.status = "AVAILABLE"
-    return [
-        _evt("user", agent_id, "voice:ended", {"attempt_id": str(att.id), "reason": "voicemail"}),
-        _evt("agent", agent_id, "sms:queue_updated", {"reason": "voicemail_dropped"}),
-    ]
 
 
 def after_miss(db: Session, att: VoiceCallAttempt, result: str) -> list[dict]:

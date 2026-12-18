@@ -37,6 +37,9 @@ type CallInfo = {
   on_hold_at?: string | null;
   /** Blind-transferred out to this number (the call is over for us). */
   transferred_to?: string | null;
+  /** The voicemail detector's guess (human | machine | unknown) — only a hint;
+      the Power Dialer never hangs up on it (Stan, 2026-12-18). */
+  amd?: string | null;
 };
 type Card = {
   id: string;
@@ -491,12 +494,35 @@ export default function AgentLine() {
                 Transfer
               </button>
             )}
+            {live.call.direction !== "inbound" && live.call.amd === "machine" && (
+              <span
+                data-testid="call-amd-hint"
+                title="The voicemail detector thinks this is a machine. It can be wrong: listen first."
+                className="rounded-md bg-pending/15 px-2 py-0.5 text-xs font-semibold text-pending"
+              >
+                Likely voicemail
+              </span>
+            )}
+            {live.call.direction !== "inbound" && live.call.amd === "unknown" && (
+              <span
+                data-testid="call-amd-hint"
+                title="The line is quiet. Many people wait for the caller to speak first."
+                className="rounded-md bg-black/5 px-2 py-0.5 text-xs font-semibold text-ink-muted"
+              >
+                Quiet line · say hello
+              </span>
+            )}
             {live.call.direction !== "inbound" && (
               <button
+                data-testid="call-voicemail"
                 onClick={markVoicemail}
                 disabled={busy}
                 title="It's a voicemail: end the call, mark it Voicemail and take the next call"
-                className="rounded-lg border border-hairline px-2.5 py-1 text-xs font-semibold text-ink hover:bg-black/5 disabled:opacity-50"
+                className={
+                  live.call.amd === "machine"
+                    ? "rounded-lg bg-pending px-2.5 py-1 text-xs font-semibold text-white hover:opacity-90 disabled:opacity-50"
+                    : "rounded-lg border border-hairline px-2.5 py-1 text-xs font-semibold text-ink hover:bg-black/5 disabled:opacity-50"
+                }
               >
                 Voicemail
               </button>

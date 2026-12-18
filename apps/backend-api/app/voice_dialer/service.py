@@ -319,16 +319,7 @@ def card_wait(att: VoiceCallAttempt | None, now: datetime | None = None) -> floa
     if att is None or att.direction == "inbound" or not att.connected_at or att.status != "CONNECTED":
         return 0.0
     if getattr(att, "cold_lead_id", None):
-        # Power Dialer (2026-12-06): hidden while a "voicemail" verdict may still hang
-        # up (VOICEMAIL_DROP_SECONDS after pickup); shown at once when the detector
-        # already said "person".
-        from app.cold_dialer import schedule as cold_schedule
-
-        if getattr(att, "amd", None) == "human":
-            return 0.0
-        start = getattr(att, "answered_at", None) or att.connected_at
-        left = cold_schedule.VOICEMAIL_DROP_SECONDS - ((now or _now()) - start).total_seconds()
-        return round(max(0.0, left), 2)
+        return 0.0      # Power Dialer: put through on pickup, card at once (Stan, 2026-12-18)
     if settings.VOICE_HUMAN_GATE and getattr(att, "amd", None) == "human":
         return 0.0      # only a confirmed person was put through: show it at once
     left = CARD_DELAY_SECONDS - ((now or _now()) - att.connected_at).total_seconds()
@@ -406,6 +397,9 @@ def attempt_dict(a: VoiceCallAttempt) -> dict:
         "connected_at": iso(a.connected_at),
         "ended_at": iso(a.ended_at),
         "duration_seconds": a.duration_seconds,
+        # Voicemail detector's verdict (human | machine | unknown): a hint on the
+        # Power Dialer's call dock, never a hang-up (Stan, 2026-12-18).
+        "amd": getattr(a, "amd", None),
         # Call controls (call_controls.py)
         "on_hold": bool(getattr(a, "on_hold_at", None)),
         "on_hold_at": iso(getattr(a, "on_hold_at", None)),
