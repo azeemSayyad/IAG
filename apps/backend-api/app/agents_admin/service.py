@@ -391,7 +391,7 @@ def listing(db: Session, tenant_id, viewer, period="today", date_from=None, date
     from app.voice_dialer import carrier, signout
 
     extra = signout.pending_map(db, tenant_id, ids)
-    plain = {"logout_pending_at": None, "work": signout.work_dict(None)}
+    plain = {"logout_pending_at": None, "work": signout.work_dict(None), "can_transfer": False}
 
     return {
         "period": _period_dict(period, start, end),
@@ -464,7 +464,7 @@ def detail(db: Session, tenant_id, viewer, user_id, period="today", date_from=No
     from app.voice_dialer import carrier, signout
 
     extra = signout.pending_map(db, tenant_id, [u.id]).get(u.id) or {
-        "logout_pending_at": None, "work": signout.work_dict(None)}
+        "logout_pending_at": None, "work": signout.work_dict(None), "can_transfer": False}
     return {
         "period": _period_dict(period, start, end),
         "listen_available": carrier.available(),

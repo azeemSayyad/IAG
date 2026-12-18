@@ -167,6 +167,16 @@ pages, `prefs-extras.js` / `services/error-boundary.js` (injected links), and
   `POST /voice/dialer/line` (and on the answer URL `t=`); another tab gets 409 `line_elsewhere` (dock: "open in
   another tab or device" + **Use this tab** = `take`), signs its SDK out, re-checks every 10 s, and its `on:false`
   never drops the other tab's line. No tab id (old page) = old rule, newest takes it. Tests in `test_inbound_calls.py`.
+- **Call controls** (Stan, 2026-12-18, migration 109, `voice_dialer/call_controls.py`, dock in `AgentLine.tsx` +
+  `TransferPanel.tsx`): on any call-room call (Auto / Power / inbound; NOT the Dial drawer — no room there) the agent
+  has Mute, **Hold** (`POST /voice/dialer/hold`: client held with music in the room, `carrier.hold`, never the
+  browser-leg re-join fallback) and **Transfer** (blind, `POST /voice/dialer/transfer`) only when an admin ticked
+  "Can transfer calls" on the Agents page (`sms_queue_agents.can_transfer`, default off). To an agent: only a free
+  agent with an open line; their line joins the room, ours leaves, the client never moves (one recording); lead,
+  card and callbacks move to them, `transferred_from_user_id` kept. To a number: client's leg dials it with our
+  caller ID, call COMPLETED for us (`transferred_to`), not recorded, the agent marks a result. Sale credit on a
+  transferred call: ASKED Stan (1st vs 2nd agent) — today whoever logs the sale owns it. Live carrier hold/transfer
+  UNVERIFIED (simulator + tests only). Tests: `tests/unit/test_call_controls.py`.
 - Never run the synchronous dialer DB code directly in an `async` route — use the
   threadpool (`_run`). Doing that once froze the whole app.
 - Without Telnyx keys (non-production) a simulator plays the carrier for testing.

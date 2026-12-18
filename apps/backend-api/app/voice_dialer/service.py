@@ -406,6 +406,11 @@ def attempt_dict(a: VoiceCallAttempt) -> dict:
         "connected_at": iso(a.connected_at),
         "ended_at": iso(a.ended_at),
         "duration_seconds": a.duration_seconds,
+        # Call controls (call_controls.py)
+        "on_hold": bool(getattr(a, "on_hold_at", None)),
+        "on_hold_at": iso(getattr(a, "on_hold_at", None)),
+        "transferred_from": str(a.transferred_from_user_id) if getattr(a, "transferred_from_user_id", None) else None,
+        "transferred_to": getattr(a, "transferred_to", None),
     }
 
 
@@ -2318,6 +2323,8 @@ def agent_state(db: Session, tenant_id, user_id: str) -> dict:
             "mode": (agent.voice_mode or "yes") if agent else "yes",
             "line": bool(agent and agent.voice_leg_uuid),
             "line_at": agent.voice_line_at.isoformat() if agent and agent.voice_line_at else None,
+            # Transfer button (call_controls.py): an admin turns it on per agent.
+            "can_transfer": bool(agent and getattr(agent, "can_transfer", False)),
         },
         # On a manual (Dial drawer) call: the browser keeps its line closed.
         "manual": manual_live(db, user_id),

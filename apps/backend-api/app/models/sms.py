@@ -181,6 +181,10 @@ class SmsQueueAgent(Base):
     work_allowed_until = Column(DateTime(timezone=True), nullable=True)
     work_allowed_set_by = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     work_allowed_set_at = Column(DateTime(timezone=True), nullable=True)
+    # Call transfer allowed (migration 109): an admin turns it on per agent (Agents page).
+    can_transfer = Column(Boolean, nullable=False, default=False, server_default="false")
+    can_transfer_set_by = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    can_transfer_set_at = Column(DateTime(timezone=True), nullable=True)
 
     created_at = Column(DateTime(timezone=True), nullable=False, default=_now)
     updated_at = Column(DateTime(timezone=True), nullable=False, default=_now, onupdate=_now)
@@ -363,6 +367,12 @@ class VoiceCallAttempt(Base):
     connected_at = Column(DateTime(timezone=True), nullable=True)
     ended_at = Column(DateTime(timezone=True), nullable=True)
     duration_seconds = Column(Integer, nullable=True)
+    # Call controls (migration 109): client on hold since; blind transfer — from which
+    # agent (to another agent: agent_user_id is the new one) or out to which number.
+    on_hold_at = Column(DateTime(timezone=True), nullable=True)
+    transferred_from_user_id = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    transferred_to = Column(String(32), nullable=True)
+    transferred_at = Column(DateTime(timezone=True), nullable=True)
 
     __table_args__ = (
         Index("idx_voice_attempts_tenant_created", "tenant_id", "created_at"),

@@ -473,6 +473,22 @@ def update_participant(room: str, call_sid: str, form: dict) -> dict:
     return {"muted": muted, "coaching": bool(coach)}
 
 
+def hold(room: str, call_sid: str, on: bool, music_url: str) -> None:
+    """Hold / resume a client's PHONE leg in its call room (music while held).
+    Never the browser-leg fallback of update_participant: re-joining would mute them."""
+    if _sim(call_sid):
+        return
+    sid = live_conference_sid(room)
+    if not sid:
+        raise SignalWireError(f"room {room} is not running")
+    form = {"Hold": "true" if on else "false"}
+    if on:
+        # A cXML script that loops the music (an audio file alone plays once).
+        form.update({"HoldUrl": script_url([{"action": "stream", "streamUrl": [music_url], "loop": 0}]),
+                     "HoldMethod": "POST"})
+    _request("POST", _laml(f"/Conferences/{sid}/Participants/{call_sid}"), form=form)
+
+
 def download(url: str) -> bytes:
     if url.startswith("sim://"):
         from app.voice_dialer.simulator import fake_audio

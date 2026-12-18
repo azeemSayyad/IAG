@@ -37,6 +37,8 @@ type Row = {
   /** Log out pressed while they were on a call: runs once the call is over and its result saved. */
   logout_pending_at?: string | null;
   work?: Work;
+  /** May transfer calls (to an agent or a number) — call controls, 2026-12-18. */
+  can_transfer?: boolean;
 };
 type List = { agents: Row[]; listen_available: boolean; simulated: boolean };
 type Call = {
@@ -579,6 +581,31 @@ function WorkCell({ row, onChanged, onError }: { row: Row; onChanged: () => void
   );
 }
 
+/** Call transfer on/off for this agent (off by default). */
+function TransferCell({ row, onChanged, onError }: { row: Row; onChanged: () => void; onError: (m: string) => void }) {
+  const [busy, setBusy] = useState(false);
+  if (NO_QUEUE_ROLES.includes((row.role || "").toLowerCase())) return null;
+  const on = !!row.can_transfer;
+  async function flip() {
+    setBusy(true);
+    try {
+      await api(`/agents-admin/agents/${row.user_id}/transfer`, { method: "POST", body: JSON.stringify({ on: !on }) });
+      onChanged();
+    } catch (e) {
+      onError(reason(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <label className="mt-1.5 flex cursor-pointer items-center gap-1.5 whitespace-nowrap text-xs font-semibold text-ink-muted"
+      title="Shows a Transfer button on their calls: to another agent or to any phone number">
+      <input type="checkbox" checked={on} disabled={busy} onChange={flip} className="h-3.5 w-3.5 accent-[var(--accent)]" />
+      Can transfer calls
+    </label>
+  );
+}
+
 // Table cells: one line each, sized to their content; the table scrolls sideways.
 const TH = "border-b border-hairline bg-[#f7f8fb] px-3 py-2.5 align-bottom";
 const TD = "border-b border-hairline-soft px-3 py-3 align-middle group-hover:bg-[#f7f8fb]";
@@ -727,6 +754,7 @@ export default function Agents() {
                     </td>
                     <td className={TD} onClick={(e) => e.stopPropagation()}>
                       <WorkCell row={r} onChanged={load} onError={setErr} />
+                      <TransferCell row={r} onChanged={load} onError={setErr} />
                     </td>
                     <td className={`${TD} whitespace-nowrap`}><PresenceCell p={r.presence} now={now} /></td>
                     <td className={NUM}>{r.stats.calls}</td>

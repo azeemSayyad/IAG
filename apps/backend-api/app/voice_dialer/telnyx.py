@@ -303,6 +303,14 @@ def update_participant(room: str, call_sid: str, form: dict) -> dict:
     return _request("POST", f"/texml/Accounts/{account_sid()}/Conferences/{sid}/Participants/{call_sid}", form=form)
 
 
+def hold(room: str, call_sid: str, on: bool, music_url: str) -> None:
+    """Hold / resume a client's leg in its call room (music while held)."""
+    form = {"Hold": "true" if on else "false"}
+    if on:
+        form.update({"HoldUrl": music_url, "HoldMethod": "GET"})
+    update_participant(room, call_sid, form)
+
+
 def download(url: str) -> bytes:
     if url.startswith("sim://"):
         from app.voice_dialer.simulator import fake_audio

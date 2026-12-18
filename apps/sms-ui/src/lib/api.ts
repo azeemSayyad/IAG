@@ -91,3 +91,18 @@ export async function apiUpload<T = unknown>(path: string, fd: FormData): Promis
   const ct = res.headers.get("content-type") || "";
   return (ct.includes("application/json") ? res.json() : res.text()) as Promise<T>;
 }
+
+/** api() errors read "409 Conflict: {\"detail\": …}" — the detail, else `fallback`. */
+export function errorDetail(e: unknown, fallback: string): string {
+  const msg = e instanceof Error ? e.message : String(e);
+  const m = msg.match(/\{.*\}$/s);
+  if (m) {
+    try {
+      const d = JSON.parse(m[0])?.detail;
+      if (typeof d === "string" && d) return d;
+    } catch {
+      /* not JSON */
+    }
+  }
+  return fallback;
+}

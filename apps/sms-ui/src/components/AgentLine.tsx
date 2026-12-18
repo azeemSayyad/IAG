@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api } from "../lib/api";
+import { api, errorDetail } from "../lib/api";
 import { isAdmin } from "../lib/auth";
 import { formatPhone } from "../lib/phone";
 import { getSocket } from "../lib/socket";
@@ -8,6 +8,7 @@ import { closeLine, onLineState, openLine, setMuted, type LineState } from "../l
 import { onSoundBlocked, playRemote } from "../lib/remoteSound";
 import { DetailGrid, LeadTypeBar, leadType, type DetailField } from "./LeadDetails";
 import CopyPhone from "./CopyPhone";
+import TransferPanel from "./TransferPanel";
 
 /* YES-reply auto dialer — the agent's side. Mounted once in PortalShell.
 
@@ -21,7 +22,8 @@ import CopyPhone from "./CopyPhone";
      2026-11-19: agents were confused by a button that looked like "accept").
    • The client hanging up (call ended, agent didn't press Hang up) plays a
      sound and shows a red "Lead disconnected" banner until clicked.
-   • A small dock shows the line state, a call timer, Mute and Hang up.
+   • A small dock shows the line state, a call timer, Mute, Hold, Transfer (when an
+     admin allowed it — Agents page) and Hang up (call controls, Stan 2026-12-18).
 
    Driven by GET /voice/dialer/state (polled + nudged by socket events), so a
    missed socket event can only delay the card by one poll. */
@@ -31,6 +33,10 @@ type CallInfo = {
   status: string; // CONNECTED | COMPLETED
   connected_at: string | null;
   direction: string;
+  on_hold?: boolean;
+  on_hold_at?: string | null;
+  /** Blind-transferred out to this number (the call is over for us). */
+  transferred_to?: string | null;
 };
 type Card = {
   id: string;
@@ -46,6 +52,8 @@ type Card = {
   notes: string | null;
   details?: DetailField[];
   call: CallInfo;
+  /** Set on the card a transferred call pops for the agent who now has it. */
+  transferred_by?: string;
   /** Seconds until the card may show — dialed calls wait 3 s so voicemails
       (dropped by detection) never pop (Stan, 2026-11-30). */
   card_in?: number;
@@ -54,7 +62,7 @@ type DialerState = {
   enabled: boolean;
   available: boolean;
   simulate: boolean;
-  agent: { status: string; ready: boolean; line: boolean };
+  agent: { status: string; ready: boolean; line: boolean; can_transfer?: boolean };
   call: Card | null;
   /** On a call they dialed by hand (Dial drawer): busy, line stays closed. */
   manual?: boolean;
@@ -100,6 +108,10 @@ export default function AgentLine() {
   const [dropped, setDropped] = useState<string | null>(null);
   const [muted, setMutedState] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [transferOpen, setTransferOpen] = useState(false);
+  const [controlErr, setControlErr] = useState<string | null>(null);
+  // This tab passed the call on: the call leaving us is not a hang-up / voicemail.
+  const transferred = useRef<Set<string>>(new Set());
   const [, tick] = useState(0);
   const retryAt = useRef(0);
   // "Lead disconnected": calls seen live in this tab, calls already alerted,
@@ -122,6 +134,8 @@ export default function AgentLine() {
 
   function leadHungUp(id: string | undefined) {
     if (!id || !seenLive.current.has(id) || alerted.current.has(id)) return;
+    const cur = dsRef.current?.call;
+    if (transferred.current.has(id) || (cur?.call?.id === id && cur.call.transferred_to)) return;
     alerted.current.add(id);
     if (agentHungUp.current === id) return;
     const c = dsRef.current?.call;
@@ -156,7 +170,19 @@ export default function AgentLine() {
       refresh();
     };
     const evts = ["voice:line", "voice:manual", "voice:ended", "sms:lead_accepted", "sms:lead_dispositioned", "sms:queue_updated"];
-    const onEnded = (d: { reason?: string; attempt_id?: string }) => {
+    const onEnded = (d: { reason?: string; attempt_id?: string; to?: string }) => {
+      if (d?.reason === "transferred" || d?.reason === "transferred_out") {
+        if (d.attempt_id) transferred.current.add(d.attempt_id);
+        setPop(null);
+        setTransferOpen(false);
+        setDropped(
+          d.reason === "transferred"
+            ? `Call transferred to ${d.to || "another agent"}. You're free for the next call.`
+            : `Call transferred to ${d.to ? formatPhone(d.to) : "the number"}. Mark the result for this lead.`,
+        );
+        refresh();
+        return;
+      }
       if (d?.reason === "voicemail") {
         if (waitTimer.current && (!d.attempt_id || waitTimer.current.id === d.attempt_id)) {
           cancelWait();   // voicemail before the card showed: the agent never knew — next call
@@ -258,7 +284,7 @@ export default function AgentLine() {
     if (!pop || !ds) return;
     if (!ds.call || ds.call.call?.id !== pop.call?.id) {
       setPop(null);
-      setDropped("The call ended before you picked it up (voicemail).");
+      if (!transferred.current.has(pop.call?.id)) setDropped("The call ended before you picked it up (voicemail).");
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [ds?.call?.call?.id]);
@@ -325,6 +351,8 @@ export default function AgentLine() {
   useEffect(() => {
     setMuted(false).catch(() => undefined);
     setMutedState(false);
+    setTransferOpen(false);
+    setControlErr(null);
   }, [liveId]);
   // A reopened line is a new browser call, which always starts unmuted.
   useEffect(() => {
@@ -387,6 +415,20 @@ export default function AgentLine() {
     }
   }
 
+  async function toggleHold() {
+    if (!live) return;
+    setBusy(true);
+    setControlErr(null);
+    try {
+      await api("/voice/dialer/hold", { method: "POST", body: JSON.stringify({ on: !live.call.on_hold }) });
+      await refresh();
+    } catch (e) {
+      setControlErr(errorDetail(e, "Hold didn't work — try again"));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function toggleMute() {
     const next = !muted;
     await setMuted(next);
@@ -421,6 +463,30 @@ export default function AgentLine() {
                 }
               >
                 {muted ? "🔇 Muted — client can't hear you" : "Mute"}
+              </button>
+            )}
+            <button
+              data-testid="call-hold"
+              onClick={toggleHold}
+              disabled={busy}
+              title={live.call.on_hold ? "The client hears music — click to bring them back" : "Put the client on hold (they hear music)"}
+              className={
+                live.call.on_hold
+                  ? "animate-pulse rounded-lg bg-pending px-2.5 py-1 text-xs font-semibold text-white disabled:opacity-50"
+                  : "rounded-lg border border-hairline px-2.5 py-1 text-xs font-semibold text-ink-muted hover:bg-black/5 disabled:opacity-50"
+              }
+            >
+              {live.call.on_hold ? `⏸ On hold ${clock(live.call.on_hold_at || null)} — Resume` : "Hold"}
+            </button>
+            {ds.agent.can_transfer && (
+              <button
+                data-testid="call-transfer"
+                onClick={() => setTransferOpen((o) => !o)}
+                disabled={busy}
+                title="Pass this call to another agent or to a phone number"
+                className="rounded-lg border border-hairline px-2.5 py-1 text-xs font-semibold text-ink hover:bg-black/5 disabled:opacity-50"
+              >
+                Transfer
               </button>
             )}
             {live.call.direction !== "inbound" && (
@@ -458,6 +524,29 @@ export default function AgentLine() {
           </button>
         )}
       </div>
+
+      {live && transferOpen && ds.agent.can_transfer && (
+        <TransferPanel
+          clientName={live.customer_name || formatPhone(live.phone_number)}
+          onClose={() => setTransferOpen(false)}
+          onDone={(attemptId, msg) => {
+            transferred.current.add(attemptId);
+            setTransferOpen(false);
+            setPop(null);
+            setDropped(msg);
+            refresh();
+          }}
+          attemptId={live.call.id}
+        />
+      )}
+      {controlErr && live && (
+        <button
+          onClick={() => setControlErr(null)}
+          className="fixed bottom-20 right-4 z-[9400] max-w-sm rounded-lg bg-danger px-3 py-2 text-left text-xs font-semibold text-white shadow-lg"
+        >
+          {controlErr}
+        </button>
+      )}
 
       {soundBlocked && (
         <button
@@ -507,7 +596,9 @@ export default function AgentLine() {
             <div className="flex items-center gap-2.5" style={{ background: "#F4F6F8", padding: "12px 20px" }}>
               <span className="h-2.5 w-2.5 animate-pulse rounded-full bg-success" />
               <h3 className="m-0 font-bold" style={{ fontSize: 15 }}>
-                {pop.call?.direction === "inbound" ? "Incoming call · you're connected" : "Live call · you're connected"}
+                {pop.transferred_by
+                  ? `Transferred by ${pop.transferred_by} · you're connected`
+                  : pop.call?.direction === "inbound" ? "Incoming call · you're connected" : "Live call · you're connected"}
               </h3>
               {pop.list_name && (
                 <span

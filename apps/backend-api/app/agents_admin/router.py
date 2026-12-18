@@ -138,6 +138,24 @@ async def set_work(user_id: str, body: WorkBody, db: Session = Depends(get_db),
     return out
 
 
+class TransferBody(BaseModel):
+    on: bool
+
+
+@router.post("/agents-admin/agents/{user_id}/transfer")
+async def set_transfer(user_id: str, body: TransferBody, db: Session = Depends(get_db),
+                       tenant_id: str = Depends(get_tenant_id), user: User = Depends(_require_owner)):
+    """May this agent transfer calls (to another agent or out to a number)?"""
+    from app.voice_dialer import call_controls
+
+    try:
+        out = await _run(call_controls.set_can_transfer, db, tenant_id, user, user_id, body.on)
+    except call_controls.ControlError as exc:
+        raise HTTPException(status_code=exc.status, detail=str(exc))
+    _audit(tenant_id, user, "agent_can_transfer", {"agent_user_id": user_id, "on": body.on}, "sms_queue_agent")
+    return out
+
+
 # ---- Hiring documents per person (Stan, 2026-12-07) -------------------------------------
 
 _DOC_ROLES = ("super_admin", "head", "dev")

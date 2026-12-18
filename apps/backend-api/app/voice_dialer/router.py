@@ -29,6 +29,7 @@ from urllib.parse import parse_qs
 from fastapi import APIRouter, Body, Depends, File, Form, HTTPException, Query, Request, UploadFile
 from starlette.concurrency import run_in_threadpool
 from fastapi.responses import RedirectResponse, Response
+from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from app.core.audio import audio_response as _audio_response
@@ -451,6 +452,71 @@ async def dialer_hangup(
 ):
     """Agent ends the call with the customer; their own line stays open."""
     return await _run(service.hangup_customer, db, tenant_id, str(user.id))
+
+
+# ---- Call controls (Stan, 2026-12-18): hold + blind transfer ---------------------------
+
+class HoldBody(BaseModel):
+    on: bool
+
+
+class TransferBody(BaseModel):
+    to_user_id: str | None = Field(default=None, max_length=64)
+    number: str | None = Field(default=None, max_length=40)
+
+
+@router.post("/voice/dialer/hold")
+async def dialer_hold(
+    body: HoldBody,
+    db: Session = Depends(get_db),
+    tenant_id: str = Depends(get_tenant_id),
+    user: User = Depends(get_current_active_user),
+):
+    """Put the client on hold (music) or take them off it."""
+    from app.voice_dialer import call_controls
+
+    try:
+        out = await _run(call_controls.set_hold, db, tenant_id, str(user.id), body.on)
+    except call_controls.ControlError as exc:
+        raise HTTPException(status_code=exc.status, detail=str(exc))
+    await emit_to_tenant(tenant_id, "voice:dialer_updated", {"reason": "hold"})
+    return out
+
+
+@router.get("/voice/dialer/transfer/targets")
+async def dialer_transfer_targets(
+    db: Session = Depends(get_db),
+    tenant_id: str = Depends(get_tenant_id),
+    user: User = Depends(get_current_active_user),
+):
+    from app.voice_dialer import call_controls
+
+    return await _run(call_controls.transfer_targets, db, tenant_id, str(user.id))
+
+
+@router.post("/voice/dialer/transfer")
+async def dialer_transfer(
+    body: TransferBody,
+    db: Session = Depends(get_db),
+    tenant_id: str = Depends(get_tenant_id),
+    user: User = Depends(get_current_active_user),
+):
+    """Blind transfer: to a free agent (to_user_id) or out to a number."""
+    from app.voice_dialer import call_controls
+
+    try:
+        if body.to_user_id:
+            out, events = await _run(call_controls.transfer_to_agent, db, tenant_id, str(user.id), body.to_user_id)
+        elif body.number:
+            out, events = await _run(call_controls.transfer_external, db, tenant_id, str(user.id), body.number)
+        else:
+            raise HTTPException(status_code=400, detail="Pick an agent or enter a number")
+    except call_controls.ControlError as exc:
+        raise HTTPException(status_code=exc.status, detail=str(exc))
+    _audit(tenant_id, user, "call_transfer",
+           {"to_user_id": body.to_user_id, "number": out.get("to") if body.number else None}, "voice_call")
+    await _flush(events)
+    return out
 
 
 @router.get("/voice/dialer/overview")

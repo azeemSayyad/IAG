@@ -317,5 +317,6 @@ def pending_map(db: Session, tenant_id, ids: list) -> dict:
         out[r.user_id] = {
             "logout_pending_at": r.logout_pending_at.isoformat() if r.logout_pending_at else None,
             "work": work_dict(r, names.get(r.work_allowed_set_by)),
+            "can_transfer": bool(r.can_transfer),
         }
     return out
