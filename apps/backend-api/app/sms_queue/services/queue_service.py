@@ -654,6 +654,18 @@ def _create_real_appointment(
         return None
 
 
+def _dialer_call_live(db: Session, lead_id) -> bool:
+    """A dialer call (Auto / Power / inbound) with this lead is still connected."""
+    from app.models.sms import VoiceCallAttempt
+
+    return (
+        db.query(VoiceCallAttempt.id)
+        .filter(VoiceCallAttempt.sms_lead_id == lead_id, VoiceCallAttempt.status == "CONNECTED")
+        .first()
+        is not None
+    )
+
+
 def disposition(
     db: Session,
     tenant_id: str,
@@ -662,6 +674,7 @@ def disposition(
     disposition_value: str,
     callback_time: str | None = None,
     appointment_time: str | None = None,
+    hung_up: bool = False,
 ) -> tuple[dict, list[dict]]:
     lead = (
         db.query(SmsLead)
@@ -670,9 +683,17 @@ def disposition(
     )
     if not lead:
         return {"ok": False, "reason": "lead_not_found"}, []
+    # Hang up first (Stan, 2026-12-18): a result tapped while the dialer call is
+    # still live used to hang the customer up mid-sentence. Now it is refused;
+    # Lead Manager keeps the choice and sends it again once the call has ended.
+    # Exceptions: Voicemail (ending a voicemail is the point) and hung_up = the
+    # agent pressed Hang up (the carrier's "ended" event may still be on its way,
+    # or lost — never leave them stuck).
+    if disposition_value != "VOICEMAIL" and not hung_up and _dialer_call_live(db, lead.id):
+        return {"ok": False, "reason": "hang_up_first"}, []
     agent = _get_or_create_agent(db, tenant_id, user_id)
-    # Auto-dialed call still connected? Setting the result ends it — otherwise
-    # the customer would still be on the agent's line when the next one joins.
+    # Auto-dialed call still connected (Voicemail, or after Hang up)? End it —
+    # otherwise the customer would still be on the agent's line when the next one joins.
     from app.voice_dialer.service import end_call_for_lead
 
     end_call_for_lead(db, lead.id, disposition_value)

@@ -88,6 +88,9 @@ const DISPOSITIONS: { value: string; label: string; tone: string }[] = [
   { value: "UNQUALIFIED", label: "Unqualified", tone: "bg-danger/10 text-danger" },
 ];
 
+type PendingResult = { leadId: string; value: string; appt?: string };
+const PENDING_KEY = "iag_pending_result";
+
 const PRIORITY_TONE: Record<string, string> = {
   HOT: "bg-danger/12 text-danger",
   WARM: "bg-pending/12 text-pending",
@@ -199,6 +202,32 @@ export default function SmsQueue() {
   // Why the server refused Leads / Dialer (an admin's "Can use" setting) — never silent.
   const [modeErr, setModeErr] = useState("");
   const [dispoErr, setDispoErr] = useState("");   // saving a result failed: say so, never sit silent
+  // A result tapped during a live call, waiting for the call to end (see postResult).
+  const [pending, setPendingState] = useState<PendingResult | null>(() => {
+    try {
+      return JSON.parse(sessionStorage.getItem(PENDING_KEY) || "null");
+    } catch {
+      return null;
+    }
+  });
+  const setPending = (p: PendingResult | null) => {
+    setPendingState(p);
+    try {
+      if (p) sessionStorage.setItem(PENDING_KEY, JSON.stringify(p));
+      else sessionStorage.removeItem(PENDING_KEY);
+    } catch {
+      /* storage blocked */
+    }
+  };
+  // The lead whose call the agent just ended with Hang up (AgentLine's "voice:hungup").
+  const hungUpRef = useRef<string | null>(null);
+  useEffect(() => {
+    const on = (e: Event) => {
+      hungUpRef.current = (e as CustomEvent<string | null>).detail || null;
+    };
+    window.addEventListener("voice:hungup", on);
+    return () => window.removeEventListener("voice:hungup", on);
+  }, []);
   const [loggedOut, setLoggedOut] = useState<{ by: string; message: string | null } | null>(null);
   const [apptLocal, setApptLocal] = useState("");
   const [, setTick] = useState(0); // 1s ticker for the break timer
@@ -383,27 +412,76 @@ export default function SmsQueue() {
   };
   // Accept/Pass for an offered lead now live in the global LeadOfferOverlay
   // (blocking modal), so the queue page only handles the active chat.
+  // Hang up first (Stan, 2026-12-18): a result tapped while the dialer call is still
+  // live used to hang the customer up mid-sentence. The server now refuses it
+  // ("hang_up_first"); the choice is kept here (and in sessionStorage for a reload)
+  // and sent again by itself the moment the call has ended.
+  async function postResult(id: string, value: string, appointmentTime?: string): Promise<"ok" | "wait" | string> {
+    const r = await api<{ ok?: boolean; reason?: string }>(`/sms/queue/disposition/${id}`, {
+      method: "POST",
+      body: JSON.stringify({
+        disposition: value,
+        ...(appointmentTime ? { appointment_time: appointmentTime } : {}),
+        // They pressed Hang up: save even if the carrier's "ended" hasn't arrived yet.
+        ...(hungUpRef.current === id ? { hung_up: true } : {}),
+      }),
+    });
+    if (r && r.ok === false) {
+      if (r.reason === "hang_up_first") return "wait";
+      return r.reason === "lead_not_found"
+        ? "This lead no longer exists. Refresh the page."
+        : "The result was not saved. Please try again.";
+    }
+    return "ok";
+  }
   const disposition = (id: string, value: string, appointmentTime?: string) => {
     setDispoErr("");
     return act(async () => {
       try {
-        const r = await api<{ ok?: boolean; reason?: string }>(`/sms/queue/disposition/${id}`, {
-          method: "POST",
-          body: JSON.stringify({
-            disposition: value,
-            ...(appointmentTime ? { appointment_time: appointmentTime } : {}),
-          }),
-        });
-        if (r && r.ok === false) {
-          setDispoErr(r.reason === "lead_not_found"
-            ? "This lead no longer exists. Refresh the page."
-            : "The result was not saved. Please try again.");
+        const r = await postResult(id, value, appointmentTime);
+        if (r === "wait") {
+          setPending({ leadId: id, value, appt: appointmentTime });
+          return;
         }
+        setPending(null);
+        if (r !== "ok") setDispoErr(r);
       } catch (e) {
         setDispoErr("The result was not saved (" + String((e as Error)?.message || e).slice(0, 80) + "). Please try again.");
       }
     });
   };
+  // The kept result goes through once the call is over: on the call's end (socket),
+  // on the agent's own Hang up (AgentLine), else checked every 2.5 s.
+  const sendingPending = useRef(false);
+  useEffect(() => {
+    if (!pending) return;
+    const p = pending;
+    const tryNow = async () => {
+      if (sendingPending.current) return;
+      sendingPending.current = true;
+      try {
+        const r = await postResult(p.leadId, p.value, p.appt);
+        if (r === "wait") return;
+        setPending(null);
+        if (r !== "ok") setDispoErr(r);
+        await refresh();
+      } catch {
+        /* network blip: the next check tries again */
+      } finally {
+        sendingPending.current = false;
+      }
+    };
+    const id = setInterval(tryNow, 2500);
+    const s = getSocket();
+    s.on("voice:ended", tryNow);
+    window.addEventListener("voice:hungup", tryNow);
+    return () => {
+      clearInterval(id);
+      s.off("voice:ended", tryNow);
+      window.removeEventListener("voice:hungup", tryNow);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pending, refresh]);
 
   // "Appointment Set" first asks for a date/time, then dispositions + books a
   // real appointment (which the portal then reminds on at 24h/1h/15m).
@@ -942,6 +1020,17 @@ export default function SmsQueue() {
             {dispoErr && (
               <div className="mb-3 rounded-lg bg-danger/10 px-3 py-2 text-sm font-semibold text-danger">{dispoErr}</div>
             )}
+            {pending && pending.leadId === current.id && (
+              <div className="mb-3 flex items-start justify-between gap-2 rounded-lg bg-pending/12 px-3 py-2 text-sm font-semibold text-pending">
+                <span>
+                  Hang up first. "{DISPOSITIONS.find((d) => d.value === pending.value)?.label || pending.value}" is
+                  saved and goes through when the call ends.
+                </span>
+                <button onClick={() => setPending(null)} className="shrink-0 text-xs font-medium underline">
+                  Cancel
+                </button>
+              </div>
+            )}
             <div className="space-y-2">
               {/* Auto-dialed call: detection can let a voicemail through —
                   marking it puts the lead back on the dial list. */}
@@ -950,7 +1039,9 @@ export default function SmsQueue() {
                   key={d.value}
                   onClick={() => onDisposition(current.id, d.value)}
                   disabled={busy}
-                  className={`w-full rounded-lg px-3 py-2 text-sm font-semibold disabled:opacity-50 ${d.tone}`}
+                  className={`w-full rounded-lg px-3 py-2 text-sm font-semibold disabled:opacity-50 ${d.tone} ${
+                    pending && pending.leadId === current.id && pending.value === d.value ? "ring-2 ring-pending ring-offset-1" : ""
+                  }`}
                 >
                   {d.label}
                 </button>

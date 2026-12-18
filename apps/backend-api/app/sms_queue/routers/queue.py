@@ -198,6 +198,7 @@ async def disposition(
     disposition: str = Body(..., embed=True),
     callback_time: str | None = Body(None, embed=True),
     appointment_time: str | None = Body(None, embed=True),
+    hung_up: bool = Body(False, embed=True),
     db: Session = Depends(get_db),
     tenant_id: str = Depends(get_tenant_id),
     user: User = Depends(get_current_active_user),
@@ -205,8 +206,10 @@ async def disposition(
     # In the threadpool: saving a result hangs up the call with the carrier (network
     # round trips) — never on the event loop (CLAUDE.md: that once froze the whole app).
     data, events = await run_in_threadpool(lambda: queue_service.disposition(
-        db, tenant_id, str(user.id), lead_id, disposition, callback_time, appointment_time
+        db, tenant_id, str(user.id), lead_id, disposition, callback_time, appointment_time, hung_up
     ))
+    if data.get("reason") == "hang_up_first":
+        return data   # nothing changed (Lead Manager re-sends it once the call ends): no dialer nudge
     await _flush(events)
     await _dialer(tenant_id)
     return data

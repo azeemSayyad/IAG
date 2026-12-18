@@ -388,6 +388,8 @@ export default function AgentLine() {
     setBusy(true);
     try {
       await api("/voice/dialer/hangup", { method: "POST" });
+      // Lead Manager: a result tapped during the call (kept, "Hang up first") goes now.
+      window.dispatchEvent(new CustomEvent("voice:hungup", { detail: live?.id || null }));
       await refresh();
     } finally {
       setBusy(false);

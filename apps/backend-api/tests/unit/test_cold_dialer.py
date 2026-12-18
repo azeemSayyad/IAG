@@ -439,6 +439,49 @@ def test_agent_marks_voicemail_goes_back_to_the_plan(env):
     assert env.db.query(SmsLead).filter(SmsLead.id == att.sms_lead_id).first().status == "COLD"
 
 
+def _connected_call(env):
+    amy, _ = env.agent("Amy")
+    env.settings.lines_per_agent = 1.0
+    env.upload(1)
+    env.engine.tick(env.db, env.tenant)
+    att = _cold_atts(env)[0]
+    env.calls.on_answer(env.db, att, att.call_uuid, waited=True)
+    assert att.status == "CONNECTED"
+    return amy, att
+
+
+def test_result_during_a_live_call_never_hangs_up(env):
+    """Stan, 2026-12-18: a result tapped mid-call used to cut the customer off.
+    It is refused while the call is live; saved once the call has ended."""
+    from app.models.sms import SmsLead
+    from app.sms_queue.services import queue_service as qs
+
+    amy, att = _connected_call(env)
+    out, _ = qs.disposition(env.db, env.tenant, str(amy.id), str(att.sms_lead_id), "NOT_INTERESTED")
+    assert out == {"ok": False, "reason": "hang_up_first"}
+    env.db.refresh(att)
+    assert att.status == "CONNECTED" and att.call_uuid not in env.hangups
+    assert env.db.query(SmsLead).filter(SmsLead.id == att.sms_lead_id).first().disposition is None
+
+    _ev(env, att, "completed")                     # the customer hung up
+    out, _ = qs.disposition(env.db, env.tenant, str(amy.id), str(att.sms_lead_id), "NOT_INTERESTED")
+    assert out["ok"] is True
+    env.db.refresh(att)
+    assert att.disposition == "NOT_INTERESTED"
+
+
+def test_result_after_the_agent_pressed_hang_up_goes_through(env):
+    """The agent pressed Hang up but the carrier's "ended" event hasn't come (or was
+    lost): the result still saves and closes the call — the agent is never stuck."""
+    from app.sms_queue.services import queue_service as qs
+
+    amy, att = _connected_call(env)
+    out, _ = qs.disposition(env.db, env.tenant, str(amy.id), str(att.sms_lead_id), "ATTEMPTED", hung_up=True)
+    assert out["ok"] is True
+    env.db.refresh(att)
+    assert att.status == "COMPLETED" and att.disposition == "ATTEMPTED"
+
+
 def test_paused_list_and_switch_off_stop_dialing(env):
     env.agent("Amy")
     out = env.upload(2)

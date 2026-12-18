@@ -80,6 +80,12 @@ pages, `prefs-extras.js` / `services/error-boundary.js` (injected links), and
   type's color + "CALL-BACK" (`service.is_callback`: they rang us, or an earlier call reached a
   person who never got an agent).
 - **Dial** button opens the manual dial drawer (call any number from the browser).
+- **Hang up first** (Stan, 2026-12-18 — calls were "cut off": a result tapped mid-call hung the customer up):
+  `queue_service.disposition` refuses any result but Voicemail while the lead's dialer call is CONNECTED
+  (`reason: hang_up_first`). Lead Manager keeps the choice (`PendingResult`, sessionStorage) with a "Hang up
+  first" note and re-sends it when the call ends; after the agent's own Hang up (`voice:hungup` window event
+  from AgentLine) it sends `hung_up: true`, which saves + closes the call even if the carrier's end event is lost.
+  Tests in `test_cold_dialer.py` (`test_result_*`).
 
 ## SMS Manager (super_admin)
 
